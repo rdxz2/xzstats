@@ -6,7 +6,7 @@ Minimal macOS menu bar system monitor (CPU usage, CPU load, RAM, swap, disk, net
 - `Package.swift`: Swift package, single executable target `xzstats`, macOS 14+, `-Osize`, no dependencies.
 - `Sources/xzstats/main.swift`: app entry. `--unregister-login` flag removes the login item (used by `uninstall.sh`).
 - `Sources/xzstats/Metrics.swift`: reads system stats, formats text (`human()`, `Metrics.text()`).
-- `Sources/xzstats/StatusController.swift`: status item, menu, timer, sleep/lock pause.
+- `Sources/xzstats/StatusController.swift`: one status item per metric (each with its own menu), timer, sleep/lock pause.
 - `Sources/xzstats/SettingsWindow.swift`: the single AppKit settings window.
 - `Sources/xzstats/Settings.swift`: `Metric` enum and `UserDefaults` settings.
 - `Info.plist`: bundle id `local.xzstats`, `LSUIElement` (no Dock icon).
@@ -25,7 +25,7 @@ Minimal macOS menu bar system monitor (CPU usage, CPU load, RAM, swap, disk, net
   - No SwiftUI, Combine, Swift concurrency or third-party packages.
 - **Plain text only** in the menu bar. No images, icons, graphs or custom views.
 - **Fixed-width text.** Bar text uses a monospaced font and padded values (`human(..., pad: true)`, `%3.0f%%`, `%5.2f`) so the width never changes between refreshes. Keep this when adding metrics.
-- Metrics are separated by ` │ `.
+- **One status item per metric** (no separators). A short bar prevents macOS collapsing items on small/notched screens. Hidden metrics use `isVisible = false`. Settings keeps at least one metric visible, otherwise Settings becomes unreachable.
 - Avoid APIs that go through XPC/IPC services. Example: `URLResourceValues` "important usage" capacity costs about 20ms per call (CacheDelete), so disk uses `statfs`.
 - Network counts only `en*` interfaces (skips loopback and VPN/virtual ones, to avoid double counting). `if_data` counters are 32 bit, so use wrapping subtraction.
 - Settings changes go through `StatusController.reloadSettings()`.

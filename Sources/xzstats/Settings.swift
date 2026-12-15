@@ -15,6 +15,20 @@ enum Metric: String, CaseIterable {
     }
 }
 
+extension Metric {
+    /// Short prefix shown in the menu bar. Network needs none (the arrows say it).
+    var label: String {
+        switch self {
+        case .cpu: return "C"
+        case .load: return "L"
+        case .ram: return "R"
+        case .swap: return "S"
+        case .disk: return "D"
+        case .net: return ""
+        }
+    }
+}
+
 enum Settings {
     static let intervals = [1, 2, 3, 5]
     private static let d = UserDefaults.standard

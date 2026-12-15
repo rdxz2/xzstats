@@ -74,6 +74,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func metricChanged(_ s: NSButton) {
+        // keep at least one item visible, otherwise there is no menu bar item left to open Settings from
+        if s.state == .off && Metric.allCases.filter({ Settings.shown($0) }).count == 1 {
+            s.state = .on
+            NSSound.beep()
+            return
+        }
         Settings.setShown(Metric(rawValue: s.identifier!.rawValue)!, s.state == .on)
         onChange()
     }

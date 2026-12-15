@@ -1,37 +1,27 @@
 import AppKit
 
 final class StatusController: NSObject, NSMenuDelegate {
-    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let metrics = Metrics()
-    private let menu = NSMenu()
-    private var detailItems: [Metric: NSMenuItem] = [:]
+    private var items: [Metric: NSStatusItem] = [:] // one menu bar item per metric
+    private var openMenu: NSMenu?
     private var timer: DispatchSourceTimer?
     private var menuOpen = false
     private var pauseReasons = Set<String>()
     private var settingsWindow: SettingsWindowController?
 
     // cached settings, refreshed by reloadSettings()
-    private var shown: [Metric] = []
     private var shownSet = Set<Metric>()
     private var bits = false
     private var interval = 2
 
     func start() {
-        item.button!.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-
-        for m in Metric.allCases {
-            let mi = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-            mi.isEnabled = false
-            detailItems[m] = mi
-            menu.addItem(mi)
+        // A new status item appears left of the previous ones, so create in reverse to get CPU leftmost.
+        for m in Metric.allCases.reversed() {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            item.button!.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+            item.menu = makeMenu()
+            items[m] = item
         }
-        menu.addItem(.separator())
-        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
-        settingsItem.target = self
-        menu.addItem(settingsItem)
-        menu.addItem(NSMenuItem(title: "Quit xzstats", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        menu.delegate = self
-        item.menu = menu
 
         // Pause sampling whenever nobody can see the bar: sleep, display off, locked screen.
         let ws = NSWorkspace.shared.notificationCenter
@@ -51,8 +41,7 @@ final class StatusController: NSObject, NSMenuDelegate {
 
     /// Re-read settings, rebuild the timer, refresh the bar. Called at start and on every settings change.
     func reloadSettings() {
-        shown = Metric.allCases.filter { Settings.shown($0) }
-        shownSet = Set(shown)
+        shownSet = Set(Metric.allCases.filter { Settings.shown($0) })
         bits = Settings.netBits
         interval = Settings.interval
         metrics.sample(shownSet) // prime rate-based metrics
@@ -85,18 +74,40 @@ final class StatusController: NSObject, NSMenuDelegate {
     }
 
     private func updateTitle() {
-        let text = shown.isEmpty ? "xzstats" : shown.map { metrics.text($0, detail: false, bits: bits) }.joined(separator: " │ ")
-        let button = item.button!
-        if button.title != text { button.title = text } // skip redraw when unchanged
+        for m in Metric.allCases {
+            let item = items[m]!
+            item.isVisible = shownSet.contains(m)
+            guard item.isVisible else { continue }
+            let text = m.label + metrics.text(m, detail: false, bits: bits)
+            if item.button!.title != text { item.button!.title = text } // skip redraw when unchanged
+        }
+    }
+
+    /// Every item gets its own menu (an NSMenu can only hang off one status item), all with the same content.
+    private func makeMenu() -> NSMenu {
+        let menu = NSMenu()
+        for _ in Metric.allCases {
+            let mi = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+            mi.isEnabled = false
+            menu.addItem(mi)
+        }
+        menu.addItem(.separator())
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+        menu.addItem(NSMenuItem(title: "Quit xzstats", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.delegate = self
+        return menu
     }
 
     private func updateDetails() {
-        for m in Metric.allCases {
-            detailItems[m]!.title = "\(m.title): " + metrics.text(m, detail: true, bits: bits)
+        for (i, m) in Metric.allCases.enumerated() {
+            openMenu!.items[i].title = "\(m.title): " + metrics.text(m, detail: true, bits: bits)
         }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        openMenu = menu
         menuOpen = true
         metrics.sample(Set(Metric.allCases))
         updateDetails()
@@ -104,6 +115,7 @@ final class StatusController: NSObject, NSMenuDelegate {
 
     func menuDidClose(_ menu: NSMenu) {
         menuOpen = false
+        openMenu = nil
     }
 
     @objc private func openSettings() {
