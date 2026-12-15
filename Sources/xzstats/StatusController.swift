@@ -1,11 +1,10 @@
 import AppKit
 
-final class StatusController: NSObject, NSMenuDelegate {
+final class StatusController: NSObject {
     private let metrics = Metrics()
     private var items: [Metric: NSStatusItem] = [:] // one menu bar item per metric
-    private var openMenu: NSMenu?
+    private var popup: PopupController!
     private var timer: DispatchSourceTimer?
-    private var menuOpen = false
     private var pauseReasons = Set<String>()
     private var settingsWindow: SettingsWindowController?
 
@@ -15,11 +14,17 @@ final class StatusController: NSObject, NSMenuDelegate {
     private var interval = 2
 
     func start() {
+        popup = PopupController(onSettings: { [weak self] in self?.openSettings() })
+
         // A new status item appears left of the previous ones, so create in reverse to get CPU leftmost.
-        for m in Metric.allCases.reversed() {
+        for (i, m) in Metric.allCases.enumerated().reversed() {
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-            item.button!.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-            item.menu = makeMenu()
+            let btn = item.button!
+            btn.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+            btn.target = self
+            btn.action = #selector(itemClicked(_:))
+            btn.tag = i
+            btn.sendAction(on: [.leftMouseDown, .rightMouseDown])
             items[m] = item
         }
 
@@ -46,6 +51,13 @@ final class StatusController: NSObject, NSMenuDelegate {
         interval = Settings.interval
         metrics.sample(shownSet) // prime rate-based metrics
         updateTitle()
+        if popup.isOpen {
+            if let m = popup.currentMetric, !shownSet.contains(m) {
+                popup.close()
+            } else {
+                popup.update(metrics: metrics, bits: bits)
+            }
+        }
         schedule()
     }
 
@@ -68,9 +80,9 @@ final class StatusController: NSObject, NSMenuDelegate {
     }
 
     private func tick() {
-        metrics.sample(menuOpen ? Set(Metric.allCases) : shownSet)
+        metrics.sample(shownSet)
         updateTitle()
-        if menuOpen { updateDetails() }
+        if popup.isOpen { popup.update(metrics: metrics, bits: bits) }
     }
 
     private func updateTitle() {
@@ -83,42 +95,12 @@ final class StatusController: NSObject, NSMenuDelegate {
         }
     }
 
-    /// Every item gets its own menu (an NSMenu can only hang off one status item), all with the same content.
-    private func makeMenu() -> NSMenu {
-        let menu = NSMenu()
-        for _ in Metric.allCases {
-            let mi = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-            mi.isEnabled = false
-            menu.addItem(mi)
-        }
-        menu.addItem(.separator())
-        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
-        settingsItem.target = self
-        menu.addItem(settingsItem)
-        menu.addItem(NSMenuItem(title: "Quit xzstats", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        menu.delegate = self
-        return menu
+    @objc private func itemClicked(_ sender: NSStatusBarButton) {
+        let m = Metric.allCases[sender.tag]
+        popup.toggle(m, relativeTo: sender, metrics: metrics, bits: bits)
     }
 
-    private func updateDetails() {
-        for (i, m) in Metric.allCases.enumerated() {
-            openMenu!.items[i].title = "\(m.title): " + metrics.text(m, detail: true, bits: bits)
-        }
-    }
-
-    func menuWillOpen(_ menu: NSMenu) {
-        openMenu = menu
-        menuOpen = true
-        metrics.sample(Set(Metric.allCases))
-        updateDetails()
-    }
-
-    func menuDidClose(_ menu: NSMenu) {
-        menuOpen = false
-        openMenu = nil
-    }
-
-    @objc private func openSettings() {
+    private func openSettings() {
         if settingsWindow == nil {
             settingsWindow = SettingsWindowController(onChange: { [weak self] in self?.reloadSettings() },
                                                       onClose: { [weak self] in self?.settingsWindow = nil })

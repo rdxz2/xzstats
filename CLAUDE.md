@@ -6,8 +6,9 @@ Minimal macOS menu bar system monitor (CPU usage, CPU load, RAM, swap, disk, net
 - `GEMINI.md` is a symlink to this file. Edit `CLAUDE.md` only.
 - `Package.swift`: Swift package, single executable target `xzstats`, macOS 14+, `-Osize`, no dependencies.
 - `Sources/xzstats/main.swift`: app entry. `--unregister-login` flag removes the login item (used by `uninstall.sh`).
-- `Sources/xzstats/Metrics.swift`: reads system stats, formats text (`human()`, `Metrics.text()`).
-- `Sources/xzstats/StatusController.swift`: one status item per metric (each with its own menu), timer, sleep/lock pause.
+- `Sources/xzstats/Metrics.swift`: reads system stats, stores 30-minute ring-buffer history, formats text (`human()`, `Metrics.text()`).
+- `Sources/xzstats/PopupController.swift`: Stats-style `NSPopover` and CoreGraphics 30-minute `GraphView` (shown for CPU, load, RAM, swap, network).
+- `Sources/xzstats/StatusController.swift`: one status item per metric (clicking toggles `PopupController`), timer, sleep/lock pause.
 - `Sources/xzstats/SettingsWindow.swift`: the single AppKit settings window.
 - `Sources/xzstats/Settings.swift`: `Metric` enum and `UserDefaults` settings.
 - `Info.plist`: bundle id `local.xzstats`, `LSUIElement` (no Dock icon).
@@ -22,7 +23,7 @@ Minimal macOS menu bar system monitor (CPU usage, CPU load, RAM, swap, disk, net
 - **Battery is the top priority.** Nothing may add wakeups or per-tick work without a measured reason.
   - One `DispatchSourceTimer` with leeway. Paused on sleep, display sleep and lock.
   - Sample only enabled metrics. Swap every 5s, disk every 30s.
-  - Menu detail lines are computed only while the menu is open.
+  - Popup details and historical graphs are computed/drawn only while the popup is open.
   - No SwiftUI, Combine, Swift concurrency or third-party packages.
 - **Plain text only** in the menu bar. No images, icons, graphs or custom views.
 - **Fixed-width text.** Bar text uses a monospaced font and padded values (`human(..., pad: true)`, `%3.0f%%`, `%5.2f`) so the width never changes between refreshes. Keep this when adding metrics.
@@ -63,6 +64,7 @@ The main thread should be ~99% in `mach_msg` (idle). If it shows `popUpStatusIte
 |---|---|---|
 | 2026-12-15 | First build (disk via `URLResourceValues`) | ~1.6% |
 | 2026-12-15 | Disk via `statfs` | ~0.6% (accepted for now) |
+| 2026-12-15 | Per-item bar + 10m history ring buffer + popup graphs (2s, 4 metrics: CPU, RAM, swap, net; popup closed) | ~0.69% |
 
 Remaining cost is mostly the status item text redraw (Core Animation flush) on each refresh. Ideas not yet tried: default to a 5s interval, redraw only the metrics that changed.
 

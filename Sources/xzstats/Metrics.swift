@@ -14,9 +14,40 @@ func human(_ v: Double, base: Double = 1024, bits: Bool = false, pad: Bool = fal
     return num + (pad ? units[i] : units[i].trimmingCharacters(in: .whitespaces))
 }
 
+/// Fixed-capacity ring buffer storing (uptimeSeconds, value) samples. O(1) append, zero allocations after init.
+struct RingBuffer {
+    private var buf: [(t: Double, v: Double)]
+    private var head = 0
+    private(set) var count = 0
+
+    init(capacity: Int = 1800) {
+        buf = Array(repeating: (0, 0), count: capacity)
+    }
+
+    mutating func append(_ t: Double, _ v: Double) {
+        buf[head] = (t, v)
+        head = (head + 1) % buf.count
+        if count < buf.count { count += 1 }
+    }
+
+    func points(since cutoff: Double) -> [(t: Double, v: Double)] {
+        guard count > 0 else { return [] }
+        let start = (head - count + buf.count) % buf.count
+        var out: [(t: Double, v: Double)] = []
+        out.reserveCapacity(count)
+        for i in 0..<count {
+            let p = buf[(start + i) % buf.count]
+            if p.t >= cutoff { out.append(p) }
+        }
+        return out
+    }
+}
+
 /// Reads system stats. Only the metrics passed to `sample` are read; the rest cost nothing.
 /// Rate-based values (cpu, net) are nil until two consecutive samples exist.
 final class Metrics {
+    static let historyWindow: Double = 1800 // 30 minutes
+
     private let host = mach_host_self()
     private var pageSize: vm_size_t = 0
 
@@ -35,6 +66,13 @@ final class Metrics {
     var downTotal: UInt64 = 0
     var upTotal: UInt64 = 0
 
+    private(set) var cpuHistory = RingBuffer()
+    private(set) var loadHistory = RingBuffer()
+    private(set) var ramHistory = RingBuffer()
+    private(set) var swapHistory = RingBuffer(capacity: 400) // sampled every 5s
+    private(set) var downHistory = RingBuffer()
+    private(set) var upHistory = RingBuffer()
+
     private var prevTicks: (busy: UInt64, total: UInt64)?
     private var prevNet: [UInt16: (rx: UInt32, tx: UInt32)] = [:]
     private var prevNetTime: UInt64 = 0
@@ -47,13 +85,37 @@ final class Metrics {
 
     func sample(_ want: Set<Metric>) {
         let now = DispatchTime.now().uptimeNanoseconds
-        if want.contains(.cpu) { sampleCPU() } else { prevTicks = nil; cpu = nil }
-        if want.contains(.load) { getloadavg(&load, 3) }
-        if want.contains(.ram) { sampleRAM() }
+        let t = Double(now) / 1e9
+        if want.contains(.cpu) {
+            sampleCPU()
+            if let c = cpu { cpuHistory.append(t, c) }
+        } else {
+            prevTicks = nil; cpu = nil
+        }
+        if want.contains(.load) {
+            getloadavg(&load, 3)
+            loadHistory.append(t, load[0])
+        }
+        if want.contains(.ram) {
+            sampleRAM()
+            ramHistory.append(t, Double(ramUsed))
+        }
         // swap and disk change slowly: refresh at most every 5s / 30s
-        if want.contains(.swap) && now - lastSwap >= 5_000_000_000 { sampleSwap(); lastSwap = now }
+        if want.contains(.swap) && now - lastSwap >= 5_000_000_000 {
+            sampleSwap()
+            lastSwap = now
+            swapHistory.append(t, Double(swapUsed))
+        }
         if want.contains(.disk) && now - lastDisk >= 30_000_000_000 { sampleDisk(); lastDisk = now }
-        if want.contains(.net) { sampleNet(now) } else { prevNet.removeAll(keepingCapacity: true); down = nil; up = nil }
+        if want.contains(.net) {
+            sampleNet(now)
+            if let d = down, let u = up {
+                downHistory.append(t, d)
+                upHistory.append(t, u)
+            }
+        } else {
+            prevNet.removeAll(keepingCapacity: true); down = nil; up = nil
+        }
     }
 
     private func sampleCPU() {
