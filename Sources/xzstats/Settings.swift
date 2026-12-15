@@ -1,0 +1,40 @@
+import Foundation
+
+enum Metric: String, CaseIterable {
+    case cpu, load, ram, swap, disk, net
+
+    var title: String {
+        switch self {
+        case .cpu: return "CPU usage"
+        case .load: return "CPU load"
+        case .ram: return "RAM"
+        case .swap: return "Swap"
+        case .disk: return "Disk"
+        case .net: return "Network"
+        }
+    }
+}
+
+enum Settings {
+    static let intervals = [1, 2, 3, 5]
+    private static let d = UserDefaults.standard
+
+    static func registerDefaults() {
+        var defaults: [String: Any] = ["interval": 2, "netBits": false]
+        for m in Metric.allCases { defaults["show_" + m.rawValue] = true }
+        d.register(defaults: defaults)
+    }
+
+    static var interval: Int {
+        get { d.integer(forKey: "interval") }
+        set { d.set(newValue, forKey: "interval") }
+    }
+
+    static var netBits: Bool {
+        get { d.bool(forKey: "netBits") }
+        set { d.set(newValue, forKey: "netBits") }
+    }
+
+    static func shown(_ m: Metric) -> Bool { d.bool(forKey: "show_" + m.rawValue) }
+    static func setShown(_ m: Metric, _ on: Bool) { d.set(on, forKey: "show_" + m.rawValue) }
+}
