@@ -15,10 +15,9 @@ private final class GraphView: NSView {
     var maxLabel = ""
     var midLabel = ""
 
-    override var intrinsicContentSize: NSSize { NSSize(width: 260, height: 108) }
+    override var intrinsicContentSize: NSSize { NSSize(width: 304, height: 90) }
 
     override func draw(_ dirtyRect: NSRect) {
-        // Card background
         let bg = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
         NSColor.textBackgroundColor.withAlphaComponent(0.45).setFill()
         bg.fill()
@@ -26,7 +25,7 @@ private final class GraphView: NSView {
         bg.lineWidth = 1
         bg.stroke()
 
-        let plot = NSRect(x: 8, y: 18, width: bounds.width - 16, height: bounds.height - 36)
+        let plot = NSRect(x: 8, y: 16, width: bounds.width - 16, height: bounds.height - 32)
         guard plot.width > 0, plot.height > 0, maxY > 0 else { return }
 
         // Gridlines (0%, 50%, 100% horizontal; -15m vertical)
@@ -92,11 +91,11 @@ private final class GraphView: NSView {
             .font: NSFont.monospacedSystemFont(ofSize: 9, weight: .regular),
             .foregroundColor: NSColor.secondaryLabelColor,
         ]
-        drawLabel(maxLabel, at: NSPoint(x: plot.maxX, y: plot.maxY + 3), alignRight: true, attrs: attrs)
+        drawLabel(maxLabel, at: NSPoint(x: plot.maxX, y: plot.maxY + 2), alignRight: true, attrs: attrs)
         drawLabel(midLabel, at: NSPoint(x: plot.maxX, y: plot.minY + plot.height * 0.5 + 2), alignRight: true, attrs: attrs)
-        drawLabel("-30m", at: NSPoint(x: plot.minX, y: 3), alignRight: false, attrs: attrs)
-        drawLabel("-15m", at: NSPoint(x: midX - 12, y: 3), alignRight: false, attrs: attrs)
-        drawLabel("now", at: NSPoint(x: plot.maxX, y: 3), alignRight: true, attrs: attrs)
+        drawLabel("-30m", at: NSPoint(x: plot.minX, y: 2), alignRight: false, attrs: attrs)
+        drawLabel("-15m", at: NSPoint(x: midX - 12, y: 2), alignRight: false, attrs: attrs)
+        drawLabel("now", at: NSPoint(x: plot.maxX, y: 2), alignRight: true, attrs: attrs)
 
         var lx = plot.minX
         for s in series {
@@ -104,7 +103,7 @@ private final class GraphView: NSView {
             var legendAttrs = attrs
             legendAttrs[.foregroundColor] = s.color
             let str = NSAttributedString(string: label, attributes: legendAttrs)
-            str.draw(at: NSPoint(x: lx, y: plot.maxY + 3))
+            str.draw(at: NSPoint(x: lx, y: plot.maxY + 2))
             lx += str.size().width + 10
         }
     }
@@ -117,67 +116,318 @@ private final class GraphView: NSView {
     }
 }
 
-/// Manages the single reusable popover shown when clicking a menu bar widget.
-final class PopupController: NSObject, NSPopoverDelegate {
-    private let popover = NSPopover()
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let graphView = GraphView()
-    private let detailLabel = NSTextField(wrappingLabelWithString: "")
-    private let stack: NSStackView
-    private let onSettings: () -> Void
-    private var globalMonitor: Any?
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
 
-    private(set) var currentMetric: Metric?
+/// One metric card: title, detail value, optional 30m graph, and optional Top 10 table.
+private final class MetricCardView: NSView {
+    static let cardWidth: CGFloat = 320
+    private static let innerWidth: CGFloat = 304
+    private static let avgWidth: CGFloat = 50
+    private static let p90Width: CGFloat = 50
+    private static let pctWidth: CGFloat = 44
+
+    private struct TopRow {
+        let stack: NSStackView
+        let name: NSTextField
+        let avg: NSTextField
+        let p90: NSTextField
+        let pct: NSTextField
+    }
+
+    let metric: Metric
+    private let detailLabel = NSTextField(wrappingLabelWithString: "")
+    private let graphView = GraphView()
+    private let topSection = NSStackView()
+    private let topRows: [TopRow]
+    private let emptyLabel = NSTextField(labelWithString: "No activity yet")
+
+    init(metric: Metric) {
+        self.metric = metric
+
+        func makeCol(_ width: CGFloat, color: NSColor, size: CGFloat = 10) -> NSTextField {
+            let f = NSTextField(labelWithString: "")
+            f.font = .monospacedSystemFont(ofSize: size, weight: .regular)
+            f.textColor = color
+            f.alignment = .right
+            f.setContentHuggingPriority(.required, for: .horizontal)
+            f.setContentCompressionResistancePriority(.required, for: .horizontal)
+            f.widthAnchor.constraint(equalToConstant: width).isActive = true
+            return f
+        }
+
+        let hasTop = metric == .cpu || metric == .load || metric == .ram || metric == .net
+        topRows = hasTop ? (0..<10).map { _ in
+            let name = NSTextField(labelWithString: "")
+            name.font = .systemFont(ofSize: 10.5, weight: .regular)
+            name.lineBreakMode = .byTruncatingTail
+            name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            name.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+            let avg = makeCol(Self.avgWidth, color: .secondaryLabelColor)
+            let p90 = makeCol(Self.p90Width, color: .secondaryLabelColor)
+            let pct = makeCol(Self.pctWidth, color: .labelColor)
+
+            let row = NSStackView(views: [name, avg, p90, pct])
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = 6
+            row.widthAnchor.constraint(equalToConstant: Self.innerWidth).isActive = true
+            return TopRow(stack: row, name: name, avg: avg, p90: p90, pct: pct)
+        } : []
+
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.borderWidth = 0.5
+        layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.5).cgColor
+        layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.35).cgColor
+
+        let titleLabel = NSTextField(labelWithString: metric.title)
+        titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+
+        detailLabel.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        detailLabel.textColor = .secondaryLabelColor
+        detailLabel.preferredMaxLayoutWidth = Self.innerWidth
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 5
+        stack.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(titleLabel)
+        stack.addArrangedSubview(detailLabel)
+
+        if metric != .disk {
+            stack.addArrangedSubview(graphView)
+        }
+
+        if hasTop {
+            let nameCol = NSTextField(labelWithString: "Process")
+            nameCol.font = .systemFont(ofSize: 9.5, weight: .medium)
+            nameCol.textColor = .tertiaryLabelColor
+            nameCol.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+            let avgCol = makeCol(Self.avgWidth, color: .tertiaryLabelColor, size: 9.5)
+            avgCol.stringValue = "Avg"
+            let p90Col = makeCol(Self.p90Width, color: .tertiaryLabelColor, size: 9.5)
+            p90Col.stringValue = "P90"
+            let pctCol = makeCol(Self.pctWidth, color: .tertiaryLabelColor, size: 9.5)
+            pctCol.stringValue = metric == .ram ? "%RAM" : "Share"
+
+            let colHeader = NSStackView(views: [nameCol, avgCol, p90Col, pctCol])
+            colHeader.orientation = .horizontal
+            colHeader.alignment = .centerY
+            colHeader.spacing = 6
+            colHeader.widthAnchor.constraint(equalToConstant: Self.innerWidth).isActive = true
+
+            emptyLabel.font = .systemFont(ofSize: 10.5, weight: .regular)
+            emptyLabel.textColor = .tertiaryLabelColor
+
+            topSection.orientation = .vertical
+            topSection.alignment = .leading
+            topSection.spacing = 2
+            topSection.addArrangedSubview(colHeader)
+            topSection.setCustomSpacing(3, after: colHeader)
+            for row in topRows { topSection.addArrangedSubview(row.stack) }
+            topSection.addArrangedSubview(emptyLabel)
+            stack.addArrangedSubview(topSection)
+        }
+
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: Self.cardWidth),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(metrics: Metrics, top: TopProcesses, bits: Bool, now: Double) {
+        detailLabel.stringValue = metrics.text(metric, detail: true, bits: bits)
+
+        if metric != .disk {
+            let cutoff = now - Metrics.historyWindow
+            graphView.now = now
+            switch metric {
+            case .cpu:
+                graphView.series = [.init(points: metrics.cpuHistory.points(since: cutoff), color: .systemBlue, label: nil)]
+                graphView.maxY = 100
+                graphView.maxLabel = "100%"
+                graphView.midLabel = "50%"
+            case .load:
+                let pts = metrics.loadHistory.points(since: cutoff)
+                let peak = pts.map(\.v).max() ?? 0
+                let cap = max(1.0, ceil(peak * 1.15 * 2) / 2)
+                graphView.series = [.init(points: pts, color: .systemPurple, label: nil)]
+                graphView.maxY = cap
+                graphView.maxLabel = String(format: "%.1f", cap)
+                graphView.midLabel = String(format: "%.1f", cap / 2)
+            case .ram:
+                let cap = Double(metrics.ramTotal)
+                graphView.series = [.init(points: metrics.ramHistory.points(since: cutoff), color: .systemGreen, label: nil)]
+                graphView.maxY = cap
+                graphView.maxLabel = human(cap)
+                graphView.midLabel = human(cap / 2)
+            case .swap:
+                let pts = metrics.swapHistory.points(since: cutoff)
+                let peak = pts.map(\.v).max() ?? 0
+                let cap = max(Double(metrics.swapTotal), peak, 1024 * 1024)
+                graphView.series = [.init(points: pts, color: .systemOrange, label: nil)]
+                graphView.maxY = cap
+                graphView.maxLabel = human(cap)
+                graphView.midLabel = human(cap / 2)
+            case .net:
+                let k = bits ? 8.0 : 1.0
+                let downPts = metrics.downHistory.points(since: cutoff)
+                let upPts = metrics.upHistory.points(since: cutoff)
+                let peak = max(downPts.map(\.v).max() ?? 0, upPts.map(\.v).max() ?? 0)
+                let cap = max(peak * 1.15, 1000)
+                graphView.series = [
+                    .init(points: downPts, color: .systemBlue, label: "↓ Down"),
+                    .init(points: upPts, color: .systemOrange, label: "↑ Up"),
+                ]
+                graphView.maxY = cap
+                graphView.maxLabel = human(cap * k, base: 1000, bits: bits) + "/s"
+                graphView.midLabel = human(cap * k / 2, base: 1000, bits: bits) + "/s"
+            case .disk:
+                break
+            }
+            graphView.needsDisplay = true
+        }
+
+        guard !topRows.isEmpty else { return }
+        let entries = top.entries(for: metric)
+        emptyLabel.isHidden = !entries.isEmpty
+        for (i, row) in topRows.enumerated() {
+            if i < entries.count {
+                let e = entries[i]
+                row.stack.isHidden = false
+                row.name.stringValue = e.name
+                row.avg.stringValue = e.avg
+                row.p90.stringValue = e.p90
+                row.pct.stringValue = String(format: "%.1f%%", e.percent)
+            } else {
+                row.stack.isHidden = true
+            }
+        }
+    }
+}
+
+/// Manages the single reusable dashboard popover showing all enabled metrics and their top-10 processes.
+final class PopupController: NSObject, NSPopoverDelegate {
+    private static let colSpacing: CGFloat = 10
+    private static let padding: CGFloat = 12
+    private static let timeFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private let popover = NSPopover()
+    private let rootStack = NSStackView()
+    private let headerStack = NSStackView()
+    private let headerWidth: NSLayoutConstraint
+    private let subtitleLabel = NSTextField(labelWithString: "")
+    private let refreshBtn: NSButton
+    private let scrollView = NSScrollView()
+    private let scrollWidth: NSLayoutConstraint
+    private let scrollHeight: NSLayoutConstraint
+    private let docView = FlippedView()
+    private let gridStack = NSStackView()
+    private let cards: [Metric: MetricCardView]
+
+    private let onSettings: () -> Void
+    private let onRefreshTop: () -> Void
+    private var globalMonitor: Any?
+    private var laidOutMetrics: [Metric] = []
+
     var isOpen: Bool { popover.isShown }
 
-    init(onSettings: @escaping () -> Void) {
+    init(onSettings: @escaping () -> Void, onRefreshTop: @escaping () -> Void) {
         self.onSettings = onSettings
-        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        detailLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        detailLabel.textColor = .secondaryLabelColor
-        detailLabel.preferredMaxLayoutWidth = 260
+        self.onRefreshTop = onRefreshTop
 
-        stack = NSStackView()
+        var map: [Metric: MetricCardView] = [:]
+        for m in Metric.allCases { map[m] = MetricCardView(metric: m) }
+        cards = map
+
+        let img = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh top 10")!
+        refreshBtn = NSButton(image: img, target: nil, action: #selector(refreshTop))
+        refreshBtn.isBordered = false
+        refreshBtn.toolTip = "Refresh top 10"
+        refreshBtn.contentTintColor = .secondaryLabelColor
+
+        headerWidth = headerStack.widthAnchor.constraint(equalToConstant: MetricCardView.cardWidth)
+        scrollWidth = scrollView.widthAnchor.constraint(equalToConstant: MetricCardView.cardWidth)
+        scrollHeight = scrollView.heightAnchor.constraint(equalToConstant: 200)
+
         super.init()
+        refreshBtn.target = self
+
+        let titleLabel = NSTextField(labelWithString: "xzstats")
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+
+        subtitleLabel.font = .systemFont(ofSize: 11, weight: .regular)
+        subtitleLabel.textColor = .secondaryLabelColor
 
         let settingsBtn = iconButton("gearshape", tooltip: "Settings…", action: #selector(openSettings))
         let quitBtn = iconButton("power", tooltip: "Quit xzstats", action: #selector(quitApp))
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let header = NSStackView(views: [titleLabel, spacer, settingsBtn, quitBtn])
-        header.orientation = .horizontal
-        header.alignment = .centerY
-        header.spacing = 6
+        for v in [titleLabel, subtitleLabel, spacer, refreshBtn, settingsBtn, quitBtn] {
+            headerStack.addArrangedSubview(v)
+        }
+        headerStack.orientation = .horizontal
+        headerStack.alignment = .centerY
+        headerStack.spacing = 8
+        headerWidth.isActive = true
 
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
-        stack.addArrangedSubview(header)
-        stack.addArrangedSubview(graphView)
-        stack.addArrangedSubview(detailLabel)
+        gridStack.orientation = .vertical
+        gridStack.alignment = .leading
+        gridStack.spacing = Self.colSpacing
+        gridStack.translatesAutoresizingMaskIntoConstraints = false
+        docView.addSubview(gridStack)
+        NSLayoutConstraint.activate([
+            gridStack.topAnchor.constraint(equalTo: docView.topAnchor),
+            gridStack.leadingAnchor.constraint(equalTo: docView.leadingAnchor),
+        ])
 
-        header.widthAnchor.constraint(equalToConstant: 260).isActive = true
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.autohidesScrollers = true
+        scrollView.documentView = docView
+        scrollWidth.isActive = true
+        scrollHeight.isActive = true
+
+        rootStack.orientation = .vertical
+        rootStack.alignment = .leading
+        rootStack.spacing = 8
+        rootStack.edgeInsets = NSEdgeInsets(top: 10, left: Self.padding, bottom: 10, right: Self.padding)
+        rootStack.addArrangedSubview(headerStack)
+        rootStack.addArrangedSubview(scrollView)
 
         let vc = NSViewController()
-        vc.view = stack
+        vc.view = rootStack
         popover.contentViewController = vc
         popover.behavior = .transient
         popover.animates = false
         popover.delegate = self
     }
 
-    func toggle(_ metric: Metric, relativeTo button: NSStatusBarButton, metrics: Metrics, bits: Bool) {
-        if popover.isShown && currentMetric == metric {
+    func toggle(shown: [Metric], relativeTo button: NSStatusBarButton, metrics: Metrics, top: TopProcesses, bits: Bool) {
+        if popover.isShown {
             close()
             return
         }
-        if popover.isShown { popover.performClose(nil) }
-        currentMetric = metric
-        update(metrics: metrics, bits: bits)
-        stack.layoutSubtreeIfNeeded()
-        popover.contentSize = stack.fittingSize
+        update(shown: shown, metrics: metrics, top: top, bits: bits)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         // Transient popover on an accessory app needs a global click monitor to dismiss reliably.
         if globalMonitor == nil {
@@ -187,64 +437,75 @@ final class PopupController: NSObject, NSPopoverDelegate {
         }
     }
 
-    func update(metrics: Metrics, bits: Bool) {
-        guard let m = currentMetric else { return }
-        titleLabel.stringValue = m.title
-        detailLabel.stringValue = metrics.text(m, detail: true, bits: bits)
+    func update(shown: [Metric], metrics: Metrics, top: TopProcesses, bits: Bool) {
+        let cols = shown.count >= 2 ? 2 : 1
+        let gridW = CGFloat(cols) * MetricCardView.cardWidth + CGFloat(cols - 1) * Self.colSpacing
+        if laidOutMetrics != shown {
+            rebuildGrid(shown: shown, gridWidth: gridW)
+            laidOutMetrics = shown
+        }
 
-        let hasGraph = m != .disk
-        graphView.isHidden = !hasGraph
-        guard hasGraph else { return }
+        let hasAnyTop = shown.contains { $0 == .cpu || $0 == .load || $0 == .ram || $0 == .net }
+        refreshBtn.isHidden = !hasAnyTop
+        refreshBtn.isEnabled = !top.isRefreshing
+        if hasAnyTop {
+            let timeStr = top.lastUpdated.map { Self.timeFmt.string(from: $0) } ?? "…"
+            if top.sampleCount > 0 {
+                let span = top.windowSeconds >= 60
+                    ? "\(Int((top.windowSeconds / 60).rounded()))m"
+                    : "\(Int(top.windowSeconds))s"
+                subtitleLabel.stringValue = "Top 10 (\(span), \(top.sampleCount) samples) · \(timeStr)"
+            } else {
+                subtitleLabel.stringValue = "Top 10 (snapshot) · \(timeStr)"
+            }
+        } else {
+            subtitleLabel.stringValue = ""
+        }
 
         let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
-        let cutoff = now - Metrics.historyWindow
-        graphView.now = now
-
-        switch m {
-        case .cpu:
-            graphView.series = [.init(points: metrics.cpuHistory.points(since: cutoff), color: .systemBlue, label: nil)]
-            graphView.maxY = 100
-            graphView.maxLabel = "100%"
-            graphView.midLabel = "50%"
-        case .load:
-            let pts = metrics.loadHistory.points(since: cutoff)
-            let peak = pts.map(\.v).max() ?? 0
-            let top = max(1.0, ceil(peak * 1.15 * 2) / 2)
-            graphView.series = [.init(points: pts, color: .systemPurple, label: nil)]
-            graphView.maxY = top
-            graphView.maxLabel = String(format: "%.1f", top)
-            graphView.midLabel = String(format: "%.1f", top / 2)
-        case .ram:
-            let top = Double(metrics.ramTotal)
-            graphView.series = [.init(points: metrics.ramHistory.points(since: cutoff), color: .systemGreen, label: nil)]
-            graphView.maxY = top
-            graphView.maxLabel = human(top)
-            graphView.midLabel = human(top / 2)
-        case .swap:
-            let pts = metrics.swapHistory.points(since: cutoff)
-            let peak = pts.map(\.v).max() ?? 0
-            let top = max(Double(metrics.swapTotal), peak, 1024 * 1024)
-            graphView.series = [.init(points: pts, color: .systemOrange, label: nil)]
-            graphView.maxY = top
-            graphView.maxLabel = human(top)
-            graphView.midLabel = human(top / 2)
-        case .net:
-            let k = bits ? 8.0 : 1.0
-            let downPts = metrics.downHistory.points(since: cutoff)
-            let upPts = metrics.upHistory.points(since: cutoff)
-            let peak = max(downPts.map(\.v).max() ?? 0, upPts.map(\.v).max() ?? 0)
-            let top = max(peak * 1.15, 1000)
-            graphView.series = [
-                .init(points: downPts, color: .systemBlue, label: "↓ Down"),
-                .init(points: upPts, color: .systemOrange, label: "↑ Up"),
-            ]
-            graphView.maxY = top
-            graphView.maxLabel = human(top * k, base: 1000, bits: bits) + "/s"
-            graphView.midLabel = human(top * k / 2, base: 1000, bits: bits) + "/s"
-        case .disk:
-            break
+        for m in shown {
+            cards[m]?.update(metrics: metrics, top: top, bits: bits, now: now)
         }
-        graphView.needsDisplay = true
+
+        gridStack.layoutSubtreeIfNeeded()
+        let gridSize = gridStack.fittingSize
+        docView.frame = NSRect(origin: .zero, size: NSSize(width: gridW, height: gridSize.height))
+
+        let screenH = (NSScreen.main?.visibleFrame.height ?? 800) - 96
+        let visibleH = min(gridSize.height, max(240, screenH))
+        headerWidth.constant = gridW
+        scrollWidth.constant = gridW
+        scrollHeight.constant = visibleH
+        scrollView.hasVerticalScroller = gridSize.height > visibleH + 1
+
+        rootStack.layoutSubtreeIfNeeded()
+        let fit = rootStack.fittingSize
+        if popover.contentSize != fit { popover.contentSize = fit }
+    }
+
+    private func rebuildGrid(shown: [Metric], gridWidth: CGFloat) {
+        for v in gridStack.arrangedSubviews {
+            gridStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        var i = 0
+        while i < shown.count {
+            let row = NSStackView()
+            row.orientation = .horizontal
+            row.alignment = .top
+            row.spacing = Self.colSpacing
+            row.addArrangedSubview(cards[shown[i]]!)
+            if i + 1 < shown.count {
+                row.addArrangedSubview(cards[shown[i + 1]]!)
+            }
+            gridStack.addArrangedSubview(row)
+            i += 2
+        }
+    }
+
+    @objc private func refreshTop() {
+        refreshBtn.isEnabled = false
+        onRefreshTop()
     }
 
     func close() {
@@ -252,7 +513,6 @@ final class PopupController: NSObject, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
-        currentMetric = nil
         if let monitor = globalMonitor {
             NSEvent.removeMonitor(monitor)
             globalMonitor = nil

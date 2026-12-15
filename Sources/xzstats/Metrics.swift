@@ -222,8 +222,13 @@ final class Metrics {
         case .net:
             let k = bits ? 8.0 : 1.0
             let dash = String(repeating: " ", count: bits ? 6 : 5) + "–"
-            let d = down.map { human($0 * k, base: 1000, bits: bits, pad: pad) } ?? dash
-            let u = up.map { human($0 * k, base: 1000, bits: bits, pad: pad) } ?? dash
+            // In the bar, clamp sub-1KB/s background noise to 0 so idle traffic doesn't trigger redraws.
+            let fmt = { (v: Double) -> String in
+                let clamped = (!detail && v < 1000) ? 0 : v
+                return human(clamped * k, base: 1000, bits: bits, pad: pad)
+            }
+            let d = down.map(fmt) ?? dash
+            let u = up.map(fmt) ?? dash
             return detail ? "↓ \(d)/s  ↑ \(u)/s  (total ↓ \(human(Double(downTotal))) ↑ \(human(Double(upTotal))))" : "↓\(d) ↑\(u)"
         }
     }
