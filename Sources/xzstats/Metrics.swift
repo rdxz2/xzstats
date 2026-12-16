@@ -30,15 +30,33 @@ struct RingBuffer {
         if count < buf.count { count += 1 }
     }
 
-    func points(since cutoff: Double) -> [(t: Double, v: Double)] {
+    /// Returns points with `t >= cutoff`, averaged into fixed `bucket`-second bins to keep graphs clean.
+    func points(since cutoff: Double, bucket: Double = 15) -> [(t: Double, v: Double)] {
         guard count > 0 else { return [] }
         let start = (head - count + buf.count) % buf.count
         var out: [(t: Double, v: Double)] = []
-        out.reserveCapacity(count)
+        out.reserveCapacity(128)
+        var curKey: Int?
+        var sumT = 0.0
+        var sumV = 0.0
+        var n = 0
         for i in 0..<count {
             let p = buf[(start + i) % buf.count]
-            if p.t >= cutoff { out.append(p) }
+            if p.t < cutoff { continue }
+            let key = Int(p.t / bucket)
+            if key != curKey {
+                if n > 0 { out.append((sumT / Double(n), sumV / Double(n))) }
+                curKey = key
+                sumT = p.t
+                sumV = p.v
+                n = 1
+            } else {
+                sumT += p.t
+                sumV += p.v
+                n += 1
+            }
         }
+        if n > 0 { out.append((sumT / Double(n), sumV / Double(n))) }
         return out
     }
 }
