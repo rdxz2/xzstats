@@ -227,6 +227,10 @@ final class DockWidgetsController: NSObject {
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
             ws.addObserver(self, selector: #selector(dockLayoutChanged), name: name, object: nil)
         }
+        ws.addObserver(self, selector: #selector(spaceChanged),
+                       name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        ws.addObserver(self, selector: #selector(appActivated),
+                       name: NSWorkspace.didActivateApplicationNotification, object: nil)
         // Dock settings changed (tile size, position, auto-hide)
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(dockPrefsChanged),
@@ -365,6 +369,10 @@ final class DockWidgetsController: NSObject {
 
     @objc private func dockLayoutChanged() { scheduleReposition(after: [0.35, 1.2]) }
 
+    @objc private func spaceChanged() { scheduleReposition(after: [0, 0.35, 1.0]) }
+
+    @objc private func appActivated() { reposition() }
+
     /// The Dock moves icons with an animation, so read its layout again after it settles.
     private func scheduleReposition(after delays: [TimeInterval]) {
         for d in delays {
@@ -373,17 +381,73 @@ final class DockWidgetsController: NSObject {
     }
 
     private func reposition() {
-        guard enabled, !isDragging, let screen = NSScreen.main ?? NSScreen.screens.first else { return }
-        let frames = spacerFrames(screen: screen)
-        dockHidden = frames.first.map { $0.maxY <= screen.frame.minY + 4 } ?? true
+        guard enabled, !isDragging, let fallback = NSScreen.main ?? NSScreen.screens.first else { return }
+        let frames = spacerFrames(screen: fallback)
+        let screen = frames.first.flatMap { f in NSScreen.screens.first { $0.frame.intersects(f) } } ?? fallback
+        dockHidden = (frames.first.map { $0.maxY <= screen.frame.minY + 4 } ?? true) || isFullScreen(on: screen)
         for (i, panel) in panels.enumerated() {
             guard !dockHidden, i < frames.count else {
                 panel.orderOut(nil)
                 continue
             }
-            panel.setFrame(frames[i], display: true)
-            panel.orderFront(nil)
+            if panel.frame != frames[i] { panel.setFrame(frames[i], display: true) }
+            if !panel.isVisible { panel.orderFront(nil) }
         }
+    }
+
+    /// True if a fullscreen window covers `screen` (native macOS fullscreen Space or borderless fullscreen).
+    private func isFullScreen(on screen: NSScreen) -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        let primaryH = NSScreen.screens.first?.frame.height ?? screen.frame.height
+        let cgScreen = CGRect(x: screen.frame.minX, y: primaryH - screen.frame.maxY,
+                              width: screen.frame.width, height: screen.frame.height)
+        let autohide = UserDefaults(suiteName: "com.apple.dock")?.bool(forKey: "autohide") ?? false
+        var candidatePIDs = Set<pid_t>()
+        for w in list {
+            guard (w[kCGWindowLayer as String] as? Int) == 0,
+                  (w[kCGWindowAlpha as String] as? Double ?? 0) > 0,
+                  let dict = w[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: dict),
+                  rect.intersects(cgScreen),
+                  rect.maxY >= cgScreen.maxY - 2,
+                  rect.height >= cgScreen.height - 60 else { continue }
+            if !autohide && rect.width >= cgScreen.width - 2 && rect.height >= cgScreen.height - 2 {
+                return true
+            }
+            if let pid = w[kCGWindowOwnerPID as String] as? pid_t {
+                candidatePIDs.insert(pid)
+            }
+        }
+        for pid in candidatePIDs {
+            if hasFullScreenWindow(pid: pid, on: cgScreen) { return true }
+        }
+        return false
+    }
+
+    private func hasFullScreenWindow(pid: pid_t, on cgScreen: CGRect) -> Bool {
+        let axApp = AXUIElementCreateApplication(pid)
+        var winsVal: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &winsVal) == .success,
+              let wins = winsVal as? [AXUIElement] else { return false }
+        for win in wins {
+            var fsVal: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(win, "AXFullScreen" as CFString, &fsVal) == .success,
+                  (fsVal as? Bool) == true else { continue }
+            var posVal: CFTypeRef?
+            var sizeVal: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(win, kAXPositionAttribute as CFString, &posVal) == .success,
+                  AXUIElementCopyAttributeValue(win, kAXSizeAttribute as CFString, &sizeVal) == .success else {
+                return true
+            }
+            var pt = CGPoint.zero
+            var sz = CGSize.zero
+            AXValueGetValue(posVal as! AXValue, .cgPoint, &pt)
+            AXValueGetValue(sizeVal as! AXValue, .cgSize, &sz)
+            if CGRect(origin: pt, size: sz).intersects(cgScreen) { return true }
+        }
+        return false
     }
 
     // MARK: - Accessibility Dock geometry
