@@ -47,13 +47,12 @@ private final class DockMetricTileView: NSView {
 
         let nameY = box.maxY - name.size().height - (pad - 1)
         let valueY = nameY - value.size().height + 1
-        let plot = NSRect(x: box.minX, y: box.minY, width: box.width, height: max(8, valueY - box.minY))
 
         NSGraphicsContext.saveGraphicsState()
         GraphColor.background.setFill()
         box.fill()
         NSBezierPath.clip(box)
-        drawSeries(in: plot)
+        drawSeries(in: box)
         NSGraphicsContext.restoreGraphicsState()
 
         name.draw(at: NSPoint(x: box.minX + pad, y: nameY))
