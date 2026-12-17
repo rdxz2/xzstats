@@ -10,5 +10,6 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
+    <key>NSAppleEventsUsageDescription</key><string>xzstats reads the current track from Spotify and Music, and controls playback.</string>
 </dict>
 </plist>

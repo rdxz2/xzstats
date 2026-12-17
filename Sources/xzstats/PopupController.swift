@@ -1,6 +1,20 @@
 import AppKit
 
-/// Simple 30-minute historical line/area chart drawn with CoreGraphics.
+/// High-contrast colors for black-background graphs (Activity Monitor style).
+enum GraphColor {
+    static let background = NSColor.black
+    static let border = NSColor(white: 1, alpha: 0.18)
+    static let grid = NSColor(white: 1, alpha: 0.18)
+    static let axisText = NSColor(white: 0.72, alpha: 1)
+    static let cpu = NSColor(srgbRed: 0.22, green: 0.76, blue: 1.0, alpha: 1)
+    static let load = NSColor(srgbRed: 0.78, green: 0.45, blue: 1.0, alpha: 1)
+    static let ram = NSColor(srgbRed: 0.19, green: 0.85, blue: 0.36, alpha: 1)
+    static let swap = NSColor(srgbRed: 1.0, green: 0.65, blue: 0.10, alpha: 1)
+    static let netDown = NSColor(srgbRed: 0.22, green: 0.76, blue: 1.0, alpha: 1)
+    static let netUp = NSColor(srgbRed: 1.0, green: 0.34, blue: 0.24, alpha: 1)
+}
+
+/// Simple 2-minute historical line/area chart drawn with CoreGraphics.
 /// Only redrawn while the popup is open.
 private final class GraphView: NSView {
     struct Series {
@@ -19,16 +33,16 @@ private final class GraphView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let bg = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
-        NSColor.textBackgroundColor.withAlphaComponent(0.45).setFill()
+        GraphColor.background.setFill()
         bg.fill()
-        NSColor.separatorColor.withAlphaComponent(0.6).setStroke()
+        GraphColor.border.setStroke()
         bg.lineWidth = 1
         bg.stroke()
 
         let plot = NSRect(x: 8, y: 16, width: bounds.width - 16, height: bounds.height - 32)
         guard plot.width > 0, plot.height > 0, maxY > 0 else { return }
 
-        // Gridlines (0%, 50%, 100% horizontal; -15m vertical)
+        // Gridlines (0%, 50%, 100% horizontal; -1m vertical)
         let grid = NSBezierPath()
         for frac in [0.0, 0.5, 1.0] {
             let y = plot.minY + plot.height * frac
@@ -38,7 +52,7 @@ private final class GraphView: NSView {
         let midX = plot.minX + plot.width * 0.5
         grid.move(to: NSPoint(x: midX, y: plot.minY))
         grid.line(to: NSPoint(x: midX, y: plot.maxY))
-        NSColor.separatorColor.withAlphaComponent(0.35).setStroke()
+        GraphColor.grid.setStroke()
         grid.lineWidth = 0.5
         grid.stroke()
 
@@ -75,11 +89,11 @@ private final class GraphView: NSView {
                 fill.line(to: NSPoint(x: pts.last!.x, y: plot.minY))
                 fill.line(to: NSPoint(x: pts.first!.x, y: plot.minY))
                 fill.close()
-                s.color.withAlphaComponent(0.14).setFill()
+                s.color.withAlphaComponent(0.32).setFill()
                 fill.fill()
 
                 s.color.setStroke()
-                line.lineWidth = 1.5
+                line.lineWidth = 1.75
                 line.lineJoinStyle = .round
                 line.lineCapStyle = .round
                 line.stroke()
@@ -89,12 +103,12 @@ private final class GraphView: NSView {
         // Axis & legend labels
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedSystemFont(ofSize: 9, weight: .regular),
-            .foregroundColor: NSColor.secondaryLabelColor,
+            .foregroundColor: GraphColor.axisText,
         ]
         drawLabel(maxLabel, at: NSPoint(x: plot.maxX, y: plot.maxY + 2), alignRight: true, attrs: attrs)
         drawLabel(midLabel, at: NSPoint(x: plot.maxX, y: plot.minY + plot.height * 0.5 + 2), alignRight: true, attrs: attrs)
-        drawLabel("-30m", at: NSPoint(x: plot.minX, y: 2), alignRight: false, attrs: attrs)
-        drawLabel("-15m", at: NSPoint(x: midX - 12, y: 2), alignRight: false, attrs: attrs)
+        drawLabel("-2m", at: NSPoint(x: plot.minX, y: 2), alignRight: false, attrs: attrs)
+        drawLabel("-1m", at: NSPoint(x: midX - 9, y: 2), alignRight: false, attrs: attrs)
         drawLabel("now", at: NSPoint(x: plot.maxX, y: 2), alignRight: true, attrs: attrs)
 
         var lx = plot.minX
@@ -257,7 +271,7 @@ private final class MetricCardView: NSView {
             graphView.now = now
             switch metric {
             case .cpu:
-                graphView.series = [.init(points: metrics.cpuHistory.points(since: cutoff), color: .systemBlue, label: nil)]
+                graphView.series = [.init(points: metrics.cpuHistory.points(since: cutoff), color: GraphColor.cpu, label: nil)]
                 graphView.maxY = 100
                 graphView.maxLabel = "100%"
                 graphView.midLabel = "50%"
@@ -265,13 +279,13 @@ private final class MetricCardView: NSView {
                 let pts = metrics.loadHistory.points(since: cutoff)
                 let peak = pts.map(\.v).max() ?? 0
                 let cap = max(1.0, ceil(peak * 1.15 * 2) / 2)
-                graphView.series = [.init(points: pts, color: .systemPurple, label: nil)]
+                graphView.series = [.init(points: pts, color: GraphColor.load, label: nil)]
                 graphView.maxY = cap
                 graphView.maxLabel = String(format: "%.1f", cap)
                 graphView.midLabel = String(format: "%.1f", cap / 2)
             case .ram:
                 let cap = Double(metrics.ramTotal)
-                graphView.series = [.init(points: metrics.ramHistory.points(since: cutoff), color: .systemGreen, label: nil)]
+                graphView.series = [.init(points: metrics.ramHistory.points(since: cutoff), color: GraphColor.ram, label: nil)]
                 graphView.maxY = cap
                 graphView.maxLabel = human(cap)
                 graphView.midLabel = human(cap / 2)
@@ -279,7 +293,7 @@ private final class MetricCardView: NSView {
                 let pts = metrics.swapHistory.points(since: cutoff)
                 let peak = pts.map(\.v).max() ?? 0
                 let cap = max(Double(metrics.swapTotal), peak, 1024 * 1024)
-                graphView.series = [.init(points: pts, color: .systemOrange, label: nil)]
+                graphView.series = [.init(points: pts, color: GraphColor.swap, label: nil)]
                 graphView.maxY = cap
                 graphView.maxLabel = human(cap)
                 graphView.midLabel = human(cap / 2)
@@ -290,8 +304,8 @@ private final class MetricCardView: NSView {
                 let peak = max(downPts.map(\.v).max() ?? 0, upPts.map(\.v).max() ?? 0)
                 let cap = max(peak * 1.15, 1000)
                 graphView.series = [
-                    .init(points: downPts, color: .systemBlue, label: "↓ Down"),
-                    .init(points: upPts, color: .systemOrange, label: "↑ Up"),
+                    .init(points: downPts, color: GraphColor.netDown, label: "↓ Down"),
+                    .init(points: upPts, color: GraphColor.netUp, label: "↑ Up"),
                 ]
                 graphView.maxY = cap
                 graphView.maxLabel = human(cap * k, base: 1000, bits: bits) + "/s"
@@ -347,6 +361,9 @@ final class PopupController: NSObject, NSPopoverDelegate {
     private let onRefreshTop: () -> Void
     private var globalMonitor: Any?
     private var laidOutMetrics: [Metric] = []
+    private weak var anchorView: NSView?
+    private weak var dismissedAnchor: NSView?
+    private var dismissedAt: CFTimeInterval = 0
 
     var isOpen: Bool { popover.isShown }
 
@@ -376,6 +393,8 @@ final class PopupController: NSObject, NSPopoverDelegate {
 
         subtitleLabel.font = .systemFont(ofSize: 11, weight: .regular)
         subtitleLabel.textColor = .secondaryLabelColor
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let settingsBtn = iconButton("gearshape", tooltip: "Settings…", action: #selector(openSettings))
         let quitBtn = iconButton("power", tooltip: "Quit xzstats", action: #selector(quitApp))
@@ -422,17 +441,31 @@ final class PopupController: NSObject, NSPopoverDelegate {
         popover.delegate = self
     }
 
-    func toggle(shown: [Metric], relativeTo button: NSStatusBarButton, metrics: Metrics, top: TopProcesses, bits: Bool) {
+    func toggle(shown: [Metric], relativeTo view: NSView, preferredEdge: NSRectEdge = .minY, metrics: Metrics, top: TopProcesses, bits: Bool) {
         if popover.isShown {
+            let sameAnchor = anchorView === view
             close()
-            return
+            if sameAnchor { return }
         }
+        let wasDismissedSame = dismissedAnchor === view && (CACurrentMediaTime() - dismissedAt) < 0.5
+        dismissedAnchor = nil
+        if wasDismissedSame { return }
+
+        anchorView = view
         update(shown: shown, metrics: metrics, top: top, bits: bits)
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.show(relativeTo: view.bounds, of: view, preferredEdge: preferredEdge)
         // Transient popover on an accessory app needs a global click monitor to dismiss reliably.
         if globalMonitor == nil {
             globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-                self?.close()
+                guard let self else { return }
+                if let v = self.anchorView, let win = v.window,
+                   win.convertToScreen(v.convert(v.bounds, to: nil)).contains(NSEvent.mouseLocation) {
+                    self.dismissedAnchor = v
+                    self.dismissedAt = CACurrentMediaTime()
+                } else {
+                    self.dismissedAnchor = nil
+                }
+                self.close()
             }
         }
     }
@@ -513,6 +546,7 @@ final class PopupController: NSObject, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
+        anchorView = nil
         if let monitor = globalMonitor {
             NSEvent.removeMonitor(monitor)
             globalMonitor = nil

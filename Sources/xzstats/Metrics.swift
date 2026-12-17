@@ -20,7 +20,7 @@ struct RingBuffer {
     private var head = 0
     private(set) var count = 0
 
-    init(capacity: Int = 1800) {
+    init(capacity: Int = 150) {
         buf = Array(repeating: (0, 0), count: capacity)
     }
 
@@ -30,33 +30,16 @@ struct RingBuffer {
         if count < buf.count { count += 1 }
     }
 
-    /// Returns points with `t >= cutoff`, averaged into fixed `bucket`-second bins to keep graphs clean.
-    func points(since cutoff: Double, bucket: Double = 15) -> [(t: Double, v: Double)] {
+    /// Returns all points with `t >= cutoff` in chronological order.
+    func points(since cutoff: Double) -> [(t: Double, v: Double)] {
         guard count > 0 else { return [] }
         let start = (head - count + buf.count) % buf.count
         var out: [(t: Double, v: Double)] = []
-        out.reserveCapacity(128)
-        var curKey: Int?
-        var sumT = 0.0
-        var sumV = 0.0
-        var n = 0
+        out.reserveCapacity(count)
         for i in 0..<count {
             let p = buf[(start + i) % buf.count]
-            if p.t < cutoff { continue }
-            let key = Int(p.t / bucket)
-            if key != curKey {
-                if n > 0 { out.append((sumT / Double(n), sumV / Double(n))) }
-                curKey = key
-                sumT = p.t
-                sumV = p.v
-                n = 1
-            } else {
-                sumT += p.t
-                sumV += p.v
-                n += 1
-            }
+            if p.t >= cutoff { out.append(p) }
         }
-        if n > 0 { out.append((sumT / Double(n), sumV / Double(n))) }
         return out
     }
 }
@@ -64,7 +47,7 @@ struct RingBuffer {
 /// Reads system stats. Only the metrics passed to `sample` are read; the rest cost nothing.
 /// Rate-based values (cpu, net) are nil until two consecutive samples exist.
 final class Metrics {
-    static let historyWindow: Double = 1800 // 30 minutes
+    static let historyWindow: Double = 120 // 2 minutes
 
     private let host = mach_host_self()
     private var pageSize: vm_size_t = 0
@@ -87,7 +70,7 @@ final class Metrics {
     private(set) var cpuHistory = RingBuffer()
     private(set) var loadHistory = RingBuffer()
     private(set) var ramHistory = RingBuffer()
-    private(set) var swapHistory = RingBuffer(capacity: 400) // sampled every 5s
+    private(set) var swapHistory = RingBuffer(capacity: 32) // sampled every 5s
     private(set) var downHistory = RingBuffer()
     private(set) var upHistory = RingBuffer()
 

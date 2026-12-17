@@ -21,7 +21,24 @@ for p in "$APP" "$HOME/Applications/xzstats.app"; do
     [[ -e "$p" ]] && rm -rf "$p" && echo "deleted $p"
 done
 
-# 3. delete saved settings
+# 3. remove any xzstats Dock spacer tiles
+/usr/bin/python3 - <<'PY'
+import os, plistlib, subprocess
+p = os.path.expanduser("~/Library/Preferences/com.apple.dock.plist")
+if os.path.exists(p):
+    with open(p, "rb") as f:
+        d = plistlib.load(f)
+    apps = d.get("persistent-apps", [])
+    kept = [x for x in apps if x.get("tile-type") != "spacer-tile"]
+    if len(kept) != len(apps):
+        d["persistent-apps"] = kept
+        with open(p, "wb") as f:
+            plistlib.dump(d, f)
+        subprocess.run(["killall", "Dock"], check=False)
+        print("removed Dock spacer tiles")
+PY
+
+# 4. delete saved settings
 defaults delete "$ID" 2> /dev/null && echo "deleted settings"
 rm -f "$HOME/Library/Preferences/$ID.plist"
 

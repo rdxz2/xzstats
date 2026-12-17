@@ -34,8 +34,15 @@ enum Settings {
     private static let d = UserDefaults.standard
 
     static func registerDefaults() {
-        var defaults: [String: Any] = ["interval": 2, "netBits": false]
-        for m in Metric.allCases { defaults["show_" + m.rawValue] = true }
+        var defaults: [String: Any] = [
+            "interval": 2,
+            "netBits": false,
+            "menuBar": true,
+            "dockStats": true,
+        ]
+        for m in Metric.allCases {
+            defaults["show_" + m.rawValue] = true
+        }
         d.register(defaults: defaults)
     }
 
@@ -47,6 +54,16 @@ enum Settings {
     static var netBits: Bool {
         get { d.bool(forKey: "netBits") }
         set { d.set(newValue, forKey: "netBits") }
+    }
+
+    static var menuBar: Bool {
+        get { d.bool(forKey: "menuBar") }
+        set { d.set(newValue, forKey: "menuBar") }
+    }
+
+    static var dockStats: Bool {
+        get { d.bool(forKey: "dockStats") }
+        set { d.set(newValue, forKey: "dockStats") }
     }
 
     static func shown(_ m: Metric) -> Bool { d.bool(forKey: "show_" + m.rawValue) }

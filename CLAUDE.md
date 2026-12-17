@@ -6,10 +6,12 @@ Minimal macOS menu bar system monitor (CPU usage, CPU load, RAM, swap, disk, net
 - `GEMINI.md` is a symlink to this file. Edit `CLAUDE.md` only.
 - `Package.swift`: Swift package, single executable target `xzstats`, macOS 14+, `-Osize`, no dependencies.
 - `Sources/xzstats/main.swift`: app entry. `--unregister-login` flag removes the login item (used by `uninstall.sh`).
-- `Sources/xzstats/Metrics.swift`: reads system stats, stores 30-minute ring-buffer history, formats text (`human()`, `Metrics.text()`).
+- `Sources/xzstats/Metrics.swift`: reads system stats, stores 2-minute ring-buffer history, formats text (`human()`, `Metrics.text()`).
 - `Sources/xzstats/TopProcesses.swift`: samples per-process CPU/RAM (`ps`) and network (`nettop`) every 1 minute in the background (rolling 30-minute window), computes top-10 Avg, P90, and Share/%RAM, and publishes on a fixed 30-minute schedule (plus manual refresh).
-- `Sources/xzstats/PopupController.swift`: unified dashboard `NSPopover` showing all enabled metrics in a 2-column grid (30-minute CoreGraphics `GraphView` + top-10 `Process`/`Avg`/`P90`/`Share` or `%RAM` table for CPU, load, RAM, network) with a manual refresh button.
-- `Sources/xzstats/StatusController.swift`: single compact fixed-width status item (`·`-separated, clicking toggles `PopupController`), timer, sleep/lock pause.
+- `Sources/xzstats/PopupController.swift`: unified dashboard `NSPopover` showing all enabled metrics in a 2-column grid (2-minute CoreGraphics `GraphView` + top-10 `Process`/`Avg`/`P90`/`Share` or `%RAM` table for CPU, load, RAM, network) with a manual refresh button.
+- `Sources/xzstats/DockWidgets.swift`: three native Dock tiles (CPU, RAM, NET), each a blank `spacer-tile` in `com.apple.dock` (count kept at 3 while on, 0 when off) with its own transparent `NSPanel` (`ignoresMouseEvents = true`) placed over the matching `AXSpacerDockItem` frame (via `AXUIElement`, needs Accessibility). Spacer tiles cannot be told apart (Dock strips custom keys), so metric = tile order left to right: CPU, RAM, NET. Mouse events pass through, so the Dock drags each tile natively with its own animation. Click and drag are seen by global `NSEvent` monitors (down/up always, dragged only between a press on a tile and its release). All overlays hide during a drag and re-read the Dock layout (debounced) after drag end, app launch/quit, screen or Dock pref change. Click toggles `PopupController` showing only that tile's metric, anchored to that tile.
+- `Sources/xzstats/NowPlaying.swift`: PARKED, compiled but not wired in (no room in a single tile). Now Playing monitor: `media-control` CLI stream (`brew install media-control`; **required to detect foobar2000**), `DistributedNotificationCenter` + startup AppleScript query (Spotify, Apple Music; needs Automation permission), weak foobar2000 fallback, transport controls.
+- `Sources/xzstats/StatusController.swift`: single compact fixed-width status item (`·`-separated, clicking toggles `PopupController`), Dock tile wiring, timer, sleep/lock pause.
 - `Sources/xzstats/SettingsWindow.swift`: the single AppKit settings window.
 - `Sources/xzstats/Settings.swift`: `Metric` enum and `UserDefaults` settings.
 - `Info.plist`: bundle id `local.xzstats`, `LSUIElement` (no Dock icon).
@@ -69,6 +71,7 @@ The main thread should be ~99% in `mach_msg` (idle). If it shows `popUpStatusIte
 | 2026-12-15 | 30m history + top-10 processes (30m fixed refresh + manual refresh, 2s, 4 metrics) | ~0.86% (sample; 0% top-10 between 30m ticks, +9 idlew/5s) |
 | 2026-12-15 | 1m background top-10 sampling (30m rolling Avg + P90, 30m fixed publish + manual refresh; 2s, 4 metrics) | +5 idlew/10s, 80MB RSS (~1.7% window incl. 1m samples; ~0.07% child cost) |
 | 2026-12-15 | Single compact fixed-width item (`·` sep) + idle net clamp <1KB/s (2s, 4 metrics, incl. 1m top-10) | ~1.47% (120s window; 0.6–0.7% between 1m samples), 92MB RSS |
+| 2026-12-17 | Floating Dock pills (3-metric always-on sparklines + Now Playing music pill, 2s) | ~0.19% (31s window, 0.1–0.2% in `top`), 82MB RSS |
 
 Remaining cost is mostly the status item text redraw (Core Animation flush) on each refresh. Ideas not yet tried: default to a 5s interval, redraw only the metrics that changed.
 

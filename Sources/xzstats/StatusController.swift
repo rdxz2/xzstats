@@ -4,17 +4,22 @@ final class StatusController: NSObject {
     private let metrics = Metrics()
     private lazy var top = TopProcesses(cores: metrics.cores, ramTotal: metrics.ramTotal)
     private let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-    private var item: NSStatusItem!
+    private var item: NSStatusItem?
     private var popup: PopupController!
+    private var dockWidgets: DockWidgetsController!
     private var timer: DispatchSourceTimer?
     private var pauseReasons = Set<String>()
     private var settingsWindow: SettingsWindowController?
 
     // cached settings, refreshed by reloadSettings()
+    private var menuBar = true
     private var shown: [Metric] = []
-    private var shownSet = Set<Metric>()
+    private var dockMetrics: [Metric] = []
+    private var sampleSet = Set<Metric>()
+    private var dockStats = false
     private var bits = false
     private var interval = 2
+    private var popupMetric: Metric?
 
     func start() {
         popup = PopupController(
@@ -22,12 +27,7 @@ final class StatusController: NSObject {
             onRefreshTop: { [weak self] in self?.refreshTop() }
         )
 
-        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let btn = item.button!
-        btn.font = font
-        btn.target = self
-        btn.action = #selector(itemClicked(_:))
-        btn.sendAction(on: [.leftMouseDown, .rightMouseDown])
+        dockWidgets = DockWidgetsController { [weak self] metric, view in self?.dockStatsClicked(metric, view) }
 
         // Pause sampling whenever nobody can see the bar: sleep, display off, locked screen.
         let ws = NSWorkspace.shared.notificationCenter
@@ -50,18 +50,37 @@ final class StatusController: NSObject {
 
     /// Re-read settings, recompute fixed width & hit ranges, rebuild the timer, refresh the bar.
     func reloadSettings() {
-        shown = Metric.allCases.filter { Settings.shown($0) }
-        shownSet = Set(shown)
+        dockStats = Settings.dockStats
+        menuBar = Settings.menuBar || !dockStats
+        if menuBar && item == nil {
+            let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            let btn = statusItem.button!
+            btn.font = font
+            btn.target = self
+            btn.action = #selector(itemClicked(_:))
+            btn.sendAction(on: [.leftMouseDown, .rightMouseDown])
+            item = statusItem
+        } else if !menuBar, let existing = item {
+            NSStatusBar.system.removeStatusItem(existing)
+            item = nil
+        }
+
+        shown = menuBar ? Metric.allCases.filter { Settings.shown($0) } : []
+        dockMetrics = dockStats ? DockWidgetsController.metrics : []
+        sampleSet = Set(shown).union(dockMetrics)
         bits = Settings.netBits
         interval = Settings.interval
         updateLayout()
-        metrics.sample(shownSet) // prime rate-based metrics
+        dockWidgets.configure(enabled: dockStats)
+        metrics.sample(sampleSet) // prime rate-based metrics
         updateTitle()
+        dockWidgets.updateStats(metrics: metrics, bits: bits)
         updatePopupIfOpen()
         schedule()
     }
 
     private func updateLayout() {
+        guard let item else { return }
         let attrs: [NSAttributedString.Key: Any] = [.font: font]
         let sepWidth = ("·" as NSString).size(withAttributes: attrs).width
         let segWidths = shown.map { m -> CGFloat in
@@ -97,8 +116,9 @@ final class StatusController: NSObject {
     }
 
     private func tick() {
-        metrics.sample(shownSet)
+        metrics.sample(sampleSet)
         updateTitle()
+        dockWidgets.updateStats(metrics: metrics, bits: bits)
         top.tick(nowUptime: Double(DispatchTime.now().uptimeNanoseconds) / 1e9) { [weak self] in
             self?.updatePopupIfOpen()
         }
@@ -106,12 +126,19 @@ final class StatusController: NSObject {
     }
 
     private func updateTitle() {
+        guard let btn = item?.button else { return }
         let text = shown.map { $0.label + metrics.text($0, detail: false, bits: bits) }.joined(separator: "·")
-        if item.button!.title != text { item.button!.title = text } // skip redraw when unchanged
+        if btn.title != text { btn.title = text } // skip redraw when unchanged
     }
 
     private func updatePopupIfOpen() {
-        if popup.isOpen { popup.update(shown: shown, metrics: metrics, top: top, bits: bits) }
+        if popup.isOpen {
+            popup.update(shown: popupMetric.map { [$0] } ?? popupMetrics(), metrics: metrics, top: top, bits: bits)
+        }
+    }
+
+    private func popupMetrics() -> [Metric] {
+        Metric.allCases.filter { sampleSet.contains($0) }
     }
 
     private func refreshTop() {
@@ -122,7 +149,13 @@ final class StatusController: NSObject {
     }
 
     @objc private func itemClicked(_ sender: NSStatusBarButton) {
-        popup.toggle(shown: shown, relativeTo: sender, metrics: metrics, top: top, bits: bits)
+        popupMetric = nil
+        popup.toggle(shown: popupMetrics(), relativeTo: sender, preferredEdge: .minY, metrics: metrics, top: top, bits: bits)
+    }
+
+    private func dockStatsClicked(_ metric: Metric, _ view: NSView) {
+        popupMetric = metric
+        popup.toggle(shown: [metric], relativeTo: view, preferredEdge: .maxY, metrics: metrics, top: top, bits: bits)
     }
 
     private func openSettings() {
