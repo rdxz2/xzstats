@@ -8,18 +8,14 @@ final class StatusController: NSObject {
     private let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     private var items: [Metric: NSStatusItem] = [:]
     private var popup: PopupController!
-    private var dockWidgets: DockWidgetsController!
     private var timer: DispatchSourceTimer?
     private var pauseReasons = Set<String>()
     private var settingsWindow: SettingsWindowController?
 
     // cached settings, refreshed by reloadSettings()
-    private var menuBar = true
     private var menuBarGraphs = true
     private var shown: [Metric] = []
-    private var dockMetrics: [Metric] = []
     private var sampleSet = Set<Metric>()
-    private var dockStats = false
     private var bits = false
     private var interval = 2
     private var popupMetric: Metric?
@@ -29,8 +25,6 @@ final class StatusController: NSObject {
             onSettings: { [weak self] in self?.openSettings() },
             onRefreshTop: { [weak self] in self?.refreshTop() }
         )
-
-        dockWidgets = DockWidgetsController { [weak self] metric, view in self?.dockStatsClicked(metric, view) }
 
         // Pause sampling whenever nobody can see the bar: sleep, display off, locked screen.
         let ws = NSWorkspace.shared.notificationCenter
@@ -53,10 +47,9 @@ final class StatusController: NSObject {
 
     /// Re-read settings, sync per-metric status items, rebuild the timer, refresh the bar.
     func reloadSettings() {
-        dockStats = Settings.dockStats
-        menuBar = Settings.menuBar || !dockStats
         menuBarGraphs = Settings.menuBarGraphs
-        shown = menuBar ? Metric.allCases.filter { Settings.shown($0) } : []
+        shown = Metric.allCases.filter { Settings.shown($0) }
+        if shown.isEmpty { shown = [.cpu] }
 
         let shownSet = Set(shown)
         for (m, existing) in items where !shownSet.contains(m) {
@@ -78,15 +71,12 @@ final class StatusController: NSObject {
             items[m] = statusItem
         }
 
-        dockMetrics = dockStats ? DockWidgetsController.metrics : []
-        sampleSet = shownSet.union(dockMetrics)
+        sampleSet = shownSet
         bits = Settings.netBits
         interval = Settings.interval
         updateLayout()
-        dockWidgets.configure(enabled: dockStats)
         metrics.sample(sampleSet) // prime rate-based metrics
         updateBar()
-        dockWidgets.updateStats(metrics: metrics, bits: bits)
         updatePopupIfOpen()
         schedule()
     }
@@ -133,7 +123,6 @@ final class StatusController: NSObject {
     private func tick() {
         metrics.sample(sampleSet)
         updateBar()
-        dockWidgets.updateStats(metrics: metrics, bits: bits)
         top.tick(nowUptime: Double(DispatchTime.now().uptimeNanoseconds) / 1e9) { [weak self] in
             self?.updatePopupIfOpen()
         }
@@ -170,11 +159,6 @@ final class StatusController: NSObject {
         let metric = Metric.allCases[sender.tag]
         popupMetric = metric
         popup.toggle(shown: [metric], relativeTo: sender, preferredEdge: .minY, metrics: metrics, top: top, bits: bits)
-    }
-
-    private func dockStatsClicked(_ metric: Metric, _ view: NSView) {
-        popupMetric = metric
-        popup.toggle(shown: [metric], relativeTo: view, preferredEdge: .maxY, metrics: metrics, top: top, bits: bits)
     }
 
     private func openSettings() {

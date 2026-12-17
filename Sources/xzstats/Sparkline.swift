@@ -5,7 +5,7 @@ struct SparklineSeries {
     let color: NSColor
 }
 
-/// Shared 2-minute sparkline data and drawing used by both Dock tiles and menu bar items.
+/// 2-minute sparkline data and drawing for menu bar items.
 enum Sparkline {
     static func data(for metric: Metric, metrics: Metrics, now: Double) -> (series: [SparklineSeries], maxY: Double)? {
         let cutoff = now - Metrics.historyWindow

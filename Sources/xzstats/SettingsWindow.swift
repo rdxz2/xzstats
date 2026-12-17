@@ -1,5 +1,4 @@
 import AppKit
-import ApplicationServices
 import ServiceManagement
 
 /// The single global settings window. Created on open, released on close.
@@ -7,8 +6,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let window: NSWindow
     private let onChange: () -> Void
     private let onClose: () -> Void
-    private var menuBarGraphsButton: NSButton!
-    private var metricButtons: [NSButton] = []
 
     init(onChange: @escaping () -> Void, onClose: @escaping () -> Void) {
         self.onChange = onChange
@@ -31,56 +28,30 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let login = NSButton(checkboxWithTitle: "Launch at login", target: self, action: #selector(loginChanged(_:)))
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
 
-        let dockStats = NSButton(checkboxWithTitle: "Show in Dock (CPU, RAM, NET)", target: self, action: #selector(dockStatsChanged(_:)))
-        dockStats.state = Settings.dockStats ? .on : .off
+        let menuBarGraphs = NSButton(checkboxWithTitle: "Show graphs", target: self, action: #selector(menuBarGraphsChanged(_:)))
+        menuBarGraphs.state = Settings.menuBarGraphs ? .on : .off
 
-        let menuBar = NSButton(checkboxWithTitle: "Show in menu bar", target: self, action: #selector(menuBarChanged(_:)))
-        menuBar.state = Settings.menuBar ? .on : .off
-
-        menuBarGraphsButton = NSButton(checkboxWithTitle: "Show graphs", target: self, action: #selector(menuBarGraphsChanged(_:)))
-        menuBarGraphsButton.state = Settings.menuBarGraphs ? .on : .off
-        menuBarGraphsButton.isEnabled = Settings.menuBar
-
-        metricButtons = Metric.allCases.map { m in
+        let metricButtons = Metric.allCases.map { m in
             let b = NSButton(checkboxWithTitle: m.title, target: self, action: #selector(metricChanged(_:)))
             b.identifier = NSUserInterfaceItemIdentifier(m.rawValue)
             b.state = Settings.shown(m) ? .on : .off
-            b.isEnabled = Settings.menuBar
             return b
         }
-        let metricsList = NSStackView(views: [menuBarGraphsButton] + metricButtons)
+        let metricsList = NSStackView(views: [menuBarGraphs] + metricButtons)
         metricsList.orientation = .vertical
         metricsList.alignment = .leading
         metricsList.spacing = 6
         metricsList.edgeInsets = NSEdgeInsets(top: 0, left: 18, bottom: 0, right: 0)
 
-        let menuCol = NSStackView(views: [menuBar, metricsList])
+        let menuCol = NSStackView(views: [NSTextField(labelWithString: "Show in menu bar"), metricsList])
         menuCol.orientation = .vertical
         menuCol.alignment = .leading
         menuCol.spacing = 6
-
-        let axView: NSView
-        if AXIsProcessTrusted() {
-            let lbl = NSTextField(labelWithString: "Accessibility: granted. Drag the Dock tiles to move them.")
-            lbl.font = .systemFont(ofSize: 11)
-            lbl.textColor = .secondaryLabelColor
-            axView = lbl
-        } else {
-            let btn = NSButton(title: "Grant Accessibility…", target: self, action: #selector(requestAX))
-            btn.bezelStyle = .rounded
-            axView = btn
-        }
-
-        let sep = NSBox()
-        sep.boxType = .separator
 
         let rows: [NSView] = [
             NSStackView(views: [NSTextField(labelWithString: "Refresh every"), interval]),
             menuCol,
             NSStackView(views: [NSTextField(labelWithString: "Network unit"), unit]),
-            sep,
-            dockStats,
-            axView,
             login,
         ]
 
@@ -116,26 +87,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         onChange()
     }
 
-    @objc private func menuBarChanged(_ s: NSButton) {
-        // keep at least one visible surface to open Settings from
-        if s.state == .off && (!Settings.dockStats || !AXIsProcessTrusted()) {
-            s.state = .on
-            NSSound.beep()
-            return
-        }
-        Settings.menuBar = s.state == .on
-        menuBarGraphsButton.isEnabled = Settings.menuBar
-        metricButtons.forEach { $0.isEnabled = Settings.menuBar }
-        onChange()
-    }
-
     @objc private func menuBarGraphsChanged(_ s: NSButton) {
         Settings.menuBarGraphs = s.state == .on
         onChange()
     }
 
     @objc private func metricChanged(_ s: NSButton) {
-        // keep at least one metric enabled when the menu bar item is shown
+        // keep at least one metric enabled so Settings stays reachable
         if s.state == .off && Metric.allCases.filter({ Settings.shown($0) }).count == 1 {
             s.state = .on
             NSSound.beep()
@@ -143,20 +101,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
         Settings.setShown(Metric(rawValue: s.identifier!.rawValue)!, s.state == .on)
         onChange()
-    }
-
-    @objc private func dockStatsChanged(_ s: NSButton) {
-        if s.state == .off && !Settings.menuBar {
-            s.state = .on
-            NSSound.beep()
-            return
-        }
-        Settings.dockStats = s.state == .on
-        onChange()
-    }
-
-    @objc private func requestAX() {
-        DockWidgetsController.requestAccessibilityPrompt()
     }
 
     @objc private func loginChanged(_ s: NSButton) {

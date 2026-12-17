@@ -37,9 +37,7 @@ enum Settings {
         var defaults: [String: Any] = [
             "interval": 2,
             "netBits": false,
-            "menuBar": true,
             "menuBarGraphs": true,
-            "dockStats": true,
         ]
         for m in Metric.allCases {
             defaults["show_" + m.rawValue] = true
@@ -57,19 +55,9 @@ enum Settings {
         set { d.set(newValue, forKey: "netBits") }
     }
 
-    static var menuBar: Bool {
-        get { d.bool(forKey: "menuBar") }
-        set { d.set(newValue, forKey: "menuBar") }
-    }
-
     static var menuBarGraphs: Bool {
         get { d.bool(forKey: "menuBarGraphs") }
         set { d.set(newValue, forKey: "menuBarGraphs") }
-    }
-
-    static var dockStats: Bool {
-        get { d.bool(forKey: "dockStats") }
-        set { d.set(newValue, forKey: "dockStats") }
     }
 
     static func shown(_ m: Metric) -> Bool { d.bool(forKey: "show_" + m.rawValue) }

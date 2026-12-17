@@ -10,9 +10,7 @@ mkdir -p build/xzstats.app/Contents/MacOS
 cp .build/release/xzstats build/xzstats.app/Contents/MacOS/
 strip build/xzstats.app/Contents/MacOS/xzstats
 cp Info.plist build/xzstats.app/Contents/
-# Ad-hoc signature with a fixed designated requirement (bundle id only), so the Accessibility grant
-# survives rebuilds. A plain ad-hoc signature pins the grant to one exact build.
-codesign --force --sign - -r='designated => identifier "local.xzstats"' build/xzstats.app
+codesign --force --sign - build/xzstats.app
 
 if [[ "${1:-}" == "--install" ]]; then
     pkill -x xzstats || true

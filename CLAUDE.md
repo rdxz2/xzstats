@@ -1,6 +1,6 @@
 # xzstats
 
-Minimal macOS menu bar & Dock system monitor (CPU usage, CPU load, RAM, swap, disk, network). Personal use, installed locally, ad-hoc signed (no paid developer account).
+Minimal macOS menu bar system monitor (CPU usage, CPU load, RAM, swap, disk, network). Personal use, installed locally, ad-hoc signed (no paid developer account).
 
 ## Layout
 - `GEMINI.md` is a symlink to this file. Edit `CLAUDE.md` only.
@@ -9,10 +9,9 @@ Minimal macOS menu bar & Dock system monitor (CPU usage, CPU load, RAM, swap, di
 - `Sources/xzstats/Metrics.swift`: reads system stats, stores 2-minute ring-buffer history, formats text (`human()`, `Metrics.text()`).
 - `Sources/xzstats/TopProcesses.swift`: samples per-process CPU/RAM (`ps`) and network (`nettop`) every 1 minute in the background (rolling 30-minute window), computes top-10 Avg, P90, and Share/%RAM, and publishes on a fixed 30-minute schedule (plus manual refresh).
 - `Sources/xzstats/PopupController.swift`: unified dashboard `NSPopover` showing all enabled metrics in a 2-column grid (2-minute CoreGraphics `GraphView` + top-10 `Process`/`Avg`/`P90`/`Share` or `%RAM` table for CPU, load, RAM, network) with a manual refresh button.
-- `Sources/xzstats/DockWidgets.swift`: three native Dock tiles (CPU, RAM, NET), each a blank `spacer-tile` in `com.apple.dock` (count kept at 3 while on, 0 when off) with its own transparent `NSPanel` (`ignoresMouseEvents = true`) placed over the matching `AXSpacerDockItem` frame (via `AXUIElement`, needs Accessibility). Spacer tiles cannot be told apart (Dock strips custom keys), so metric = tile order left to right: CPU, RAM, NET. Mouse events pass through, so the Dock drags each tile natively with its own animation. Click and drag are seen by global `NSEvent` monitors (down/up always, dragged only between a press on a tile and its release). All overlays hide during a drag and re-read the Dock layout (debounced) after drag end, app launch/quit, screen or Dock pref change. Click toggles `PopupController` showing only that tile's metric, anchored to that tile.
-- `Sources/xzstats/NowPlaying.swift`: PARKED, compiled but not wired in (no room in a single tile). Now Playing monitor: `media-control` CLI stream (`brew install media-control`; **required to detect foobar2000**), `DistributedNotificationCenter` + startup AppleScript query (Spotify, Apple Music; needs Automation permission), weak foobar2000 fallback, transport controls.
-- `Sources/xzstats/Sparkline.swift`: shared 2-minute sparkline series builder and CoreGraphics drawer used by both Dock tiles and menu bar items.
-- `Sources/xzstats/StatusController.swift`: per-metric fixed-width `NSStatusItem`s (Cmd-draggable via `autosaveName`, optional 28×16 sparkline next to text, click opens that metric's `PopupController`), Dock tile wiring, timer, sleep/lock pause.
+- `Sources/xzstats/NowPlaying.swift`: PARKED, compiled but not wired in. Now Playing monitor: `media-control` CLI stream (`brew install media-control`; **required to detect foobar2000**), `DistributedNotificationCenter` + startup AppleScript query (Spotify, Apple Music; needs Automation permission), weak foobar2000 fallback, transport controls.
+- `Sources/xzstats/Sparkline.swift`: 2-minute sparkline series builder and CoreGraphics drawer for menu bar items.
+- `Sources/xzstats/StatusController.swift`: per-metric fixed-width `NSStatusItem`s (Cmd-draggable via `autosaveName`, optional 28×16 sparkline next to text, click opens that metric's `PopupController`), timer, sleep/lock pause.
 - `Sources/xzstats/SettingsWindow.swift`: the single AppKit settings window.
 - `Sources/xzstats/Settings.swift`: `Metric` enum and `UserDefaults` settings.
 - `Info.plist`: bundle id `local.xzstats`, `LSUIElement` (no Dock icon).
@@ -31,7 +30,7 @@ Minimal macOS menu bar & Dock system monitor (CPU usage, CPU load, RAM, swap, di
   - No SwiftUI, Combine, Swift concurrency or third-party packages.
 - **Fixed-width text.** Bar text uses a monospaced font and padded values (`human(..., pad: true)`, `%3.0f%%`, `%5.2f`) so the width never changes between refreshes. Keep this when adding metrics.
 - **Labels** are one letter, tight to the value: `C` CPU, `L` load, `R` RAM, `S` swap, `D` disk. Network has none (the `↓ ↑` arrows are enough). Defined in `Metric.label` (`Settings.swift`). Keep them short; width is what makes macOS collapse items.
-- **Per-metric status items** with precomputed fixed `statusItem.length` and `autosaveName` (`xzstats.<metric>`) so each metric can be Cmd-dragged independently. Optional 28×16 sparkline image (`Settings.menuBarGraphs`) sits to the right of the text for all metrics except Disk. Clicking an item toggles `PopupController` for that metric. Settings keeps at least one clickable surface visible, otherwise Settings becomes unreachable.
+- **Per-metric status items** with precomputed fixed `statusItem.length` and `autosaveName` (`xzstats.<metric>`) so each metric can be Cmd-dragged independently. Optional 28×16 sparkline image (`Settings.menuBarGraphs`) sits to the right of the text for all metrics except Disk. Clicking an item toggles `PopupController` for that metric. Settings keeps at least one metric enabled, otherwise Settings becomes unreachable.
 - Avoid APIs that go through XPC/IPC services. Example: `URLResourceValues` "important usage" capacity costs about 20ms per call (CacheDelete), so disk uses `statfs`.
 - Network counts only `en*` interfaces (skips loopback and VPN/virtual ones, to avoid double counting). `if_data` counters are 32 bit, so use wrapping subtraction.
 - Settings changes go through `StatusController.reloadSettings()`.
