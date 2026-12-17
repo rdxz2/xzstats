@@ -3,14 +3,9 @@ import ApplicationServices
 
 /// Content of one Dock tile: metric name, current value, and a 2-minute sparkline underneath.
 private final class DockMetricTileView: NSView {
-    struct Series {
-        let points: [(t: Double, v: Double)]
-        let color: NSColor
-    }
-
     let metric: Metric
     private var valueText = "–"
-    private var series: [Series] = []
+    private var series: [SparklineSeries] = []
     private var maxY: Double = 100
     private var now: Double = 0
 
@@ -52,82 +47,28 @@ private final class DockMetricTileView: NSView {
         GraphColor.background.setFill()
         box.fill()
         NSBezierPath.clip(box)
-        drawSeries(in: box)
+        Sparkline.draw(series: series, maxY: maxY, now: now, in: box)
         NSGraphicsContext.restoreGraphicsState()
 
         name.draw(at: NSPoint(x: box.minX + pad, y: nameY))
         value.draw(at: NSPoint(x: box.minX + pad, y: valueY))
     }
 
-    private func drawSeries(in plot: NSRect) {
-        let window = Metrics.historyWindow
-        let startT = now - window
-        for s in series {
-            var segments: [[NSPoint]] = []
-            var seg: [NSPoint] = []
-            var prevT: Double?
-            for p in s.points {
-                if let pt = prevT, p.t - pt > 30, !seg.isEmpty {
-                    segments.append(seg)
-                    seg = []
-                }
-                let nx = min(max((p.t - startT) / window, 0), 1)
-                let ny = min(max(p.v / maxY, 0), 1)
-                seg.append(NSPoint(x: plot.minX + nx * plot.width, y: plot.minY + ny * plot.height))
-                prevT = p.t
-            }
-            if !seg.isEmpty { segments.append(seg) }
-
-            for pts in segments {
-                if pts.count == 1 {
-                    let bar = NSRect(x: pts[0].x - 1.5, y: plot.minY, width: 1.5, height: max(1.5, pts[0].y - plot.minY))
-                    s.color.setFill()
-                    bar.fill()
-                    continue
-                }
-                let line = NSBezierPath()
-                line.move(to: pts[0])
-                for p in pts.dropFirst() { line.line(to: p) }
-
-                let fill = line.copy() as! NSBezierPath
-                fill.line(to: NSPoint(x: pts.last!.x, y: plot.minY))
-                fill.line(to: NSPoint(x: pts.first!.x, y: plot.minY))
-                fill.close()
-                s.color.withAlphaComponent(0.65).setFill()
-                fill.fill()
-
-                s.color.setStroke()
-                line.lineWidth = 1.25
-                line.lineJoinStyle = .round
-                line.stroke()
-            }
-        }
-    }
-
     func update(metrics: Metrics, bits: Bool, now: Double) {
         self.now = now
-        let cutoff = now - Metrics.historyWindow
+        if let data = Sparkline.data(for: metric, metrics: metrics, now: now) {
+            series = data.series
+            maxY = data.maxY
+        }
         switch metric {
         case .cpu:
             valueText = metrics.cpu.map { String(format: "%.0f%%", $0) } ?? "–"
-            series = [.init(points: metrics.cpuHistory.points(since: cutoff), color: GraphColor.cpu)]
-            maxY = 100
         case .ram:
             valueText = human(Double(metrics.ramUsed))
-            series = [.init(points: metrics.ramHistory.points(since: cutoff), color: GraphColor.ram)]
-            maxY = Double(metrics.ramTotal)
         case .net:
             let k = bits ? 8.0 : 1.0
             let d = (metrics.down ?? 0) < 1000 ? 0 : (metrics.down ?? 0)
             valueText = "↓" + human(d * k, base: 1000, bits: bits)
-            let downPts = metrics.downHistory.points(since: cutoff)
-            let upPts = metrics.upHistory.points(since: cutoff)
-            let peak = max(downPts.map(\.v).max() ?? 0, upPts.map(\.v).max() ?? 0)
-            maxY = max(peak * 1.15, 1000)
-            series = [
-                .init(points: downPts, color: GraphColor.netDown),
-                .init(points: upPts, color: GraphColor.netUp),
-            ]
         case .load, .swap, .disk:
             break
         }

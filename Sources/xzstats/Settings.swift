@@ -38,6 +38,7 @@ enum Settings {
             "interval": 2,
             "netBits": false,
             "menuBar": true,
+            "menuBarGraphs": true,
             "dockStats": true,
         ]
         for m in Metric.allCases {
@@ -59,6 +60,11 @@ enum Settings {
     static var menuBar: Bool {
         get { d.bool(forKey: "menuBar") }
         set { d.set(newValue, forKey: "menuBar") }
+    }
+
+    static var menuBarGraphs: Bool {
+        get { d.bool(forKey: "menuBarGraphs") }
+        set { d.set(newValue, forKey: "menuBarGraphs") }
     }
 
     static var dockStats: Bool {

@@ -7,6 +7,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let window: NSWindow
     private let onChange: () -> Void
     private let onClose: () -> Void
+    private var menuBarGraphsButton: NSButton!
     private var metricButtons: [NSButton] = []
 
     init(onChange: @escaping () -> Void, onClose: @escaping () -> Void) {
@@ -36,6 +37,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let menuBar = NSButton(checkboxWithTitle: "Show in menu bar", target: self, action: #selector(menuBarChanged(_:)))
         menuBar.state = Settings.menuBar ? .on : .off
 
+        menuBarGraphsButton = NSButton(checkboxWithTitle: "Show graphs", target: self, action: #selector(menuBarGraphsChanged(_:)))
+        menuBarGraphsButton.state = Settings.menuBarGraphs ? .on : .off
+        menuBarGraphsButton.isEnabled = Settings.menuBar
+
         metricButtons = Metric.allCases.map { m in
             let b = NSButton(checkboxWithTitle: m.title, target: self, action: #selector(metricChanged(_:)))
             b.identifier = NSUserInterfaceItemIdentifier(m.rawValue)
@@ -43,7 +48,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             b.isEnabled = Settings.menuBar
             return b
         }
-        let metricsList = NSStackView(views: metricButtons)
+        let metricsList = NSStackView(views: [menuBarGraphsButton] + metricButtons)
         metricsList.orientation = .vertical
         metricsList.alignment = .leading
         metricsList.spacing = 6
@@ -119,7 +124,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             return
         }
         Settings.menuBar = s.state == .on
+        menuBarGraphsButton.isEnabled = Settings.menuBar
         metricButtons.forEach { $0.isEnabled = Settings.menuBar }
+        onChange()
+    }
+
+    @objc private func menuBarGraphsChanged(_ s: NSButton) {
+        Settings.menuBarGraphs = s.state == .on
         onChange()
     }
 
