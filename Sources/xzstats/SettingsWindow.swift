@@ -70,6 +70,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     func show() {
         NSApp.activate()
+        window.orderFrontRegardless()
         window.makeKeyAndOrderFront(nil)
     }
 

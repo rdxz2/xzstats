@@ -458,8 +458,12 @@ final class PopupController: NSObject, NSPopoverDelegate {
         if globalMonitor == nil {
             globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
                 guard let self else { return }
+                let mouse = NSEvent.mouseLocation
+                if let popWin = self.popover.contentViewController?.view.window, popWin.frame.contains(mouse) {
+                    return
+                }
                 if let v = self.anchorView, let win = v.window,
-                   win.convertToScreen(v.convert(v.bounds, to: nil)).contains(NSEvent.mouseLocation) {
+                   win.convertToScreen(v.convert(v.bounds, to: nil)).contains(mouse) {
                     self.dismissedAnchor = v
                     self.dismissedAt = CACurrentMediaTime()
                 } else {
