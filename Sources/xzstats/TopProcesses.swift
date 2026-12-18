@@ -7,13 +7,22 @@ struct TopEntry {
     let percent: Double
 }
 
-/// Samples per-process CPU, RAM, and network usage every 1 minute in the background,
-/// keeping a rolling 30-minute window to compute average and p90 per process.
-/// Displayed top-10 lists refresh on a fixed 30-minute schedule or on manual refresh.
+/// Samples per-process CPU, RAM, and network usage in the background (every min(60s, refreshInterval)),
+/// keeping a rolling window matching the configured refresh interval to compute average and p90 per process.
+/// Displayed top-10 lists refresh on the configured schedule or on manual refresh.
+/// Fires `onAlert` when the top-1 CPU or MEM process stays #1 for more than `alertTicks` consecutive refreshes.
 final class TopProcesses {
-    static let sampleInterval: Double = 60          // 1-minute background sampling
-    static let displayRefreshInterval: Double = 1800 // 30-minute fixed display refresh
-    static let windowDuration: Double = 1800         // 30-minute rolling window
+    private struct TopStreak {
+        var name: String?
+        var ticks = 0
+        var alerted = false
+    }
+
+    private(set) var displayRefreshInterval: Double = 1800
+    private(set) var windowDuration: Double = 1800
+    private(set) var sampleInterval: Double = 60
+    private(set) var alertTicks: Int = 3
+    var onAlert: ((_ process: String, _ metric: String, _ duration: String) -> Void)?
 
     private struct PsProc {
         let name: String
@@ -45,6 +54,8 @@ final class TopProcesses {
     private var intervals: [IntervalSample] = []
     private var lastSampleUptime: Double = 0
     private var lastDisplayUptime: Double = 0
+    private var cpuStreak = TopStreak()
+    private var memStreak = TopStreak()
     private(set) var isRefreshing = false
 
     private(set) var cpu: [TopEntry] = []
@@ -70,23 +81,39 @@ final class TopProcesses {
         }
     }
 
-    /// Called from the main tick loop. Samples every 1m in the background;
-    /// updates displayed top-10 lists on startup and every 30m (fixed schedule).
+    func configure(refreshInterval: Int, alertTicks: Int) {
+        let newRefresh = Double(max(refreshInterval, 1))
+        let newAlert = max(alertTicks, 0)
+        guard newRefresh != displayRefreshInterval || newAlert != self.alertTicks else { return }
+        displayRefreshInterval = newRefresh
+        windowDuration = newRefresh
+        sampleInterval = min(60.0, newRefresh)
+        self.alertTicks = newAlert
+        cpuStreak = TopStreak()
+        memStreak = TopStreak()
+        if let latest = lastRaw {
+            let cutoff = latest.uptime - windowDuration
+            intervals.removeAll { $0.uptime < cutoff }
+        }
+    }
+
+    /// Called from the main tick loop. Samples in the background and publishes top-10
+    /// on startup and every `displayRefreshInterval` seconds.
     func tick(nowUptime: Double, onDisplayUpdate: (() -> Void)? = nil) {
-        guard lastSampleUptime == 0 || nowUptime - lastSampleUptime >= Self.sampleInterval else { return }
+        guard lastSampleUptime == 0 || nowUptime - lastSampleUptime >= sampleInterval else { return }
         lastSampleUptime = nowUptime
-        let shouldPublish = lastDisplayUptime == 0 || nowUptime - lastDisplayUptime >= Self.displayRefreshInterval
+        let shouldPublish = lastDisplayUptime == 0 || nowUptime - lastDisplayUptime >= displayRefreshInterval
         if shouldPublish { lastDisplayUptime = nowUptime }
-        collect(publish: shouldPublish, completion: onDisplayUpdate)
+        collect(publish: shouldPublish, isScheduled: true, completion: onDisplayUpdate)
     }
 
     /// Immediately takes a fresh sample and publishes updated top-10 lists.
-    /// Does not reset the fixed 30-minute display refresh schedule.
+    /// Does not reset the fixed display refresh schedule or advance alert ticks.
     func refreshNow(completion: (() -> Void)? = nil) {
-        collect(publish: true, completion: completion)
+        collect(publish: true, isScheduled: false, completion: completion)
     }
 
-    private func collect(publish: Bool, completion: (() -> Void)?) {
+    private func collect(publish: Bool, isScheduled: Bool, completion: (() -> Void)?) {
         guard !isRefreshing else { return }
         isRefreshing = true
         queue.async { [weak self] in
@@ -101,11 +128,49 @@ final class TopProcesses {
                 self.record(snap)
                 if publish {
                     self.recompute(latest: snap)
+                    if isScheduled && !self.intervals.isEmpty {
+                        self.checkAlerts()
+                    }
                 }
                 self.isRefreshing = false
                 if publish { completion?() }
             }
         }
+    }
+
+    private func checkAlerts() {
+        guard alertTicks > 0 else { return }
+        updateStreak(&cpuStreak, topName: cpu.first?.name, metric: "CPU")
+        updateStreak(&memStreak, topName: ram.first?.name, metric: "MEM")
+    }
+
+    private func updateStreak(_ streak: inout TopStreak, topName: String?, metric: String) {
+        guard let name = topName else {
+            streak = TopStreak()
+            return
+        }
+        if streak.name == name {
+            streak.ticks += 1
+        } else {
+            streak = TopStreak(name: name, ticks: 1, alerted: false)
+        }
+        if streak.ticks > alertTicks && !streak.alerted {
+            streak.alerted = true
+            let totalSeconds = streak.ticks * Int(displayRefreshInterval)
+            onAlert?(name, metric, Self.formatDuration(totalSeconds))
+        }
+    }
+
+    private static func formatDuration(_ seconds: Int) -> String {
+        if seconds % 3600 == 0 {
+            let h = seconds / 3600
+            return "\(h) \(h == 1 ? "hour" : "hours")"
+        }
+        if seconds % 60 == 0 {
+            let m = seconds / 60
+            return "\(m) \(m == 1 ? "minute" : "minutes")"
+        }
+        return "\(seconds) \(seconds == 1 ? "second" : "seconds")"
     }
 
     private func record(_ curr: RawSnapshot) {
@@ -150,7 +215,7 @@ final class TopProcesses {
         }
         lastRaw = curr
 
-        let cutoff = curr.uptime - Self.windowDuration
+        let cutoff = curr.uptime - windowDuration
         intervals.removeAll { $0.uptime < cutoff }
     }
 

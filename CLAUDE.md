@@ -7,7 +7,7 @@ Minimal macOS menu bar system monitor (CPU usage, CPU load, RAM, swap, disk, net
 - `Package.swift`: Swift package, single executable target `xzstats`, macOS 14+, `-Osize`, no dependencies.
 - `Sources/xzstats/main.swift`: app entry. `--unregister-login` flag removes the login item (used by `uninstall.sh`).
 - `Sources/xzstats/Metrics.swift`: reads system stats, stores 2-minute ring-buffer history, formats text (`human()`, `Metrics.text()`).
-- `Sources/xzstats/TopProcesses.swift`: samples per-process CPU/RAM (`ps`) and network (`nettop`) every 1 minute in the background (rolling 30-minute window), computes top-10 Avg, P90, and Share/%RAM, and publishes on a fixed 30-minute schedule (plus manual refresh).
+- `Sources/xzstats/TopProcesses.swift`: samples per-process CPU/RAM (`ps`) and network (`nettop`) in the background (every `min(60s, topInterval)` over a rolling `topInterval` window), computes top-10 Avg, P90, and Share/%RAM, publishes on the configurable `Settings.topInterval` schedule (default 1800s / 30m, plus manual refresh), and fires top-1 CPU/MEM streak alerts via `onAlert` when a process stays #1 for more than `Settings.topAlertTicks` consecutive refreshes.
 - `Sources/xzstats/PopupController.swift`: unified dashboard `NSPopover` showing all enabled metrics in a 2-column grid (2-minute CoreGraphics `GraphView` + top-10 `Process`/`Avg`/`P90`/`Share` or `%RAM` table for CPU, load, RAM, network) with a manual refresh button.
 - `Sources/xzstats/NowPlaying.swift`: PARKED, compiled but not wired in. Now Playing monitor: `media-control` CLI stream (`brew install media-control`; **required to detect foobar2000**), `DistributedNotificationCenter` + startup AppleScript query (Spotify, Apple Music; needs Automation permission), weak foobar2000 fallback, transport controls.
 - `Sources/xzstats/Sparkline.swift`: 2-minute sparkline series builder and CoreGraphics drawer for menu bar items.
@@ -25,7 +25,7 @@ Minimal macOS menu bar system monitor (CPU usage, CPU load, RAM, swap, disk, net
 ## Rules for changes
 - **Battery is the top priority.** Nothing may add wakeups or per-tick work without a measured reason.
   - One `DispatchSourceTimer` with leeway. Paused on sleep, display sleep and lock.
-  - Sample only enabled metrics. Swap every 5s, disk every 30s, top processes every 1m in background (display published every 30m, no extra timer).
+  - Sample only enabled metrics. Swap every 5s, disk every 30s, top processes every `min(60s, topInterval)` in background (display published every `topInterval`, default 30m, no extra timer).
   - Popup details and historical graphs are computed/drawn only while the popup is open.
   - No SwiftUI, Combine, Swift concurrency or third-party packages.
 - **Fixed-width text.** Bar text uses a monospaced font and padded values (`human(..., pad: true)`, `%3.0f%%`, `%5.2f`) so the width never changes between refreshes. Keep this when adding metrics.
