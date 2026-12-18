@@ -21,6 +21,7 @@ private final class GraphView: NSView {
         let points: [(t: Double, v: Double)]
         let color: NSColor
         let label: String?
+        var prefix: String = ""
     }
 
     var series: [Series] = []
@@ -28,8 +29,43 @@ private final class GraphView: NSView {
     var now: Double = 0
     var maxLabel = ""
     var midLabel = ""
+    var formatValue: (Double) -> String = { String(format: "%.1f", $0) }
+
+    private var hoverX: CGFloat?
+    private var trackingArea: NSTrackingArea?
 
     override var intrinsicContentSize: NSSize { NSSize(width: 304, height: 90) }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let ta = trackingArea { removeTrackingArea(ta) }
+        let ta = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(ta)
+        trackingArea = ta
+    }
+
+    override func mouseEntered(with event: NSEvent) { updateHover(with: event) }
+    override func mouseMoved(with event: NSEvent) { updateHover(with: event) }
+    override func mouseExited(with event: NSEvent) { clearHover() }
+
+    func clearHover() {
+        guard hoverX != nil else { return }
+        hoverX = nil
+        needsDisplay = true
+    }
+
+    private func updateHover(with event: NSEvent) {
+        let x = convert(event.locationInWindow, from: nil).x
+        if hoverX != x {
+            hoverX = x
+            needsDisplay = true
+        }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let bg = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
@@ -120,6 +156,85 @@ private final class GraphView: NSView {
             str.draw(at: NSPoint(x: lx, y: plot.maxY + 2))
             lx += str.size().width + 10
         }
+
+        if let hx = hoverX {
+            drawHover(at: hx, plot: plot, startT: startT, window: window)
+        }
+    }
+
+    private func drawHover(at hx: CGFloat, plot: NSRect, startT: Double, window: Double) {
+        guard let refPoints = series.first?.points, !refPoints.isEmpty else { return }
+        let clampedX = min(max(hx, plot.minX), plot.maxX)
+        let hoverT = startT + Double((clampedX - plot.minX) / plot.width) * window
+        guard let snapped = refPoints.min(by: { abs($0.t - hoverT) < abs($1.t - hoverT) }) else { return }
+
+        let nx = min(max((snapped.t - startT) / window, 0), 1)
+        let px = plot.minX + nx * plot.width
+
+        // Vertical crosshair
+        let guide = NSBezierPath()
+        guide.move(to: NSPoint(x: px, y: plot.minY))
+        guide.line(to: NSPoint(x: px, y: plot.maxY))
+        NSColor(white: 1, alpha: 0.45).setStroke()
+        guide.lineWidth = 1
+        guide.stroke()
+
+        // Dots & value text for each series at snapped timestamp
+        let valFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold)
+        let timeFont = NSFont.monospacedSystemFont(ofSize: 9, weight: .regular)
+        let tooltip = NSMutableAttributedString()
+        for (i, s) in series.enumerated() {
+            guard let pt = s.points.min(by: { abs($0.t - snapped.t) < abs($1.t - snapped.t) }) else { continue }
+            let ny = min(max(pt.v / maxY, 0), 1)
+            let py = plot.minY + ny * plot.height
+
+            let dot = NSBezierPath(ovalIn: NSRect(x: px - 3, y: py - 3, width: 6, height: 6))
+            s.color.setFill()
+            dot.fill()
+            NSColor.white.setStroke()
+            dot.lineWidth = 1
+            dot.stroke()
+
+            if i > 0 {
+                tooltip.append(NSAttributedString(string: " ", attributes: [.font: valFont]))
+            }
+            tooltip.append(NSAttributedString(
+                string: s.prefix + formatValue(pt.v),
+                attributes: [.font: valFont, .foregroundColor: s.color]
+            ))
+        }
+
+        let age = max(0, Int((now - snapped.t).rounded()))
+        let ageText: String
+        if age == 0 {
+            ageText = "now"
+        } else if age < 60 {
+            ageText = "-\(age)s"
+        } else {
+            let m = age / 60, s = age % 60
+            ageText = s == 0 ? "-\(m)m" : "-\(m)m\(s)s"
+        }
+        tooltip.append(NSAttributedString(
+            string: " · \(ageText)",
+            attributes: [.font: timeFont, .foregroundColor: GraphColor.axisText]
+        ))
+
+        let textSize = tooltip.size()
+        let padX: CGFloat = 5
+        let padY: CGFloat = 2
+        let badgeW = ceil(textSize.width) + padX * 2
+        let badgeH = ceil(textSize.height) + padY * 2
+        var bx = px < plot.midX ? px + 6 : px - badgeW - 6
+        bx = min(max(bx, plot.minX + 2), plot.maxX - badgeW - 2)
+        let by = plot.maxY - badgeH - 2
+
+        let badge = NSBezierPath(roundedRect: NSRect(x: bx, y: by, width: badgeW, height: badgeH), xRadius: 4, yRadius: 4)
+        NSColor(white: 0.1, alpha: 0.92).setFill()
+        badge.fill()
+        NSColor(white: 1, alpha: 0.28).setStroke()
+        badge.lineWidth = 0.75
+        badge.stroke()
+        tooltip.draw(at: NSPoint(x: bx + padX, y: by + padY))
     }
 
     private func drawLabel(_ text: String, at pt: NSPoint, alignRight: Bool, attrs: [NSAttributedString.Key: Any]) {
@@ -263,6 +378,10 @@ private final class MetricCardView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    func clearHover() {
+        graphView.clearHover()
+    }
+
     func update(metrics: Metrics, top: TopProcesses, bits: Bool, now: Double) {
         detailLabel.stringValue = metrics.text(metric, detail: true, bits: bits)
 
@@ -275,6 +394,7 @@ private final class MetricCardView: NSView {
                 graphView.maxY = 100
                 graphView.maxLabel = "100%"
                 graphView.midLabel = "50%"
+                graphView.formatValue = { String(format: "%.1f%%", $0) }
             case .load:
                 let pts = metrics.loadHistory.points(since: cutoff)
                 let peak = pts.map(\.v).max() ?? 0
@@ -283,12 +403,14 @@ private final class MetricCardView: NSView {
                 graphView.maxY = cap
                 graphView.maxLabel = String(format: "%.1f", cap)
                 graphView.midLabel = String(format: "%.1f", cap / 2)
+                graphView.formatValue = { String(format: "%.2f", $0) }
             case .ram:
                 let cap = Double(metrics.ramTotal)
                 graphView.series = [.init(points: metrics.ramHistory.points(since: cutoff), color: GraphColor.ram, label: nil)]
                 graphView.maxY = cap
                 graphView.maxLabel = human(cap)
                 graphView.midLabel = human(cap / 2)
+                graphView.formatValue = { human($0) }
             case .swap:
                 let pts = metrics.swapHistory.points(since: cutoff)
                 let peak = pts.map(\.v).max() ?? 0
@@ -297,6 +419,7 @@ private final class MetricCardView: NSView {
                 graphView.maxY = cap
                 graphView.maxLabel = human(cap)
                 graphView.midLabel = human(cap / 2)
+                graphView.formatValue = { human($0) }
             case .net:
                 let k = bits ? 8.0 : 1.0
                 let downPts = metrics.downHistory.points(since: cutoff)
@@ -304,12 +427,13 @@ private final class MetricCardView: NSView {
                 let peak = max(downPts.map(\.v).max() ?? 0, upPts.map(\.v).max() ?? 0)
                 let cap = max(peak * 1.15, 1000)
                 graphView.series = [
-                    .init(points: downPts, color: GraphColor.netDown, label: "↓ Down"),
-                    .init(points: upPts, color: GraphColor.netUp, label: "↑ Up"),
+                    .init(points: downPts, color: GraphColor.netDown, label: "↓ Down", prefix: "↓"),
+                    .init(points: upPts, color: GraphColor.netUp, label: "↑ Up", prefix: "↑"),
                 ]
                 graphView.maxY = cap
                 graphView.maxLabel = human(cap * k, base: 1000, bits: bits) + "/s"
                 graphView.midLabel = human(cap * k / 2, base: 1000, bits: bits) + "/s"
+                graphView.formatValue = { human($0 * k, base: 1000, bits: bits) + "/s" }
             case .disk:
                 break
             }
@@ -551,6 +675,7 @@ final class PopupController: NSObject, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         anchorView = nil
+        for card in cards.values { card.clearHover() }
         if let monitor = globalMonitor {
             NSEvent.removeMonitor(monitor)
             globalMonitor = nil
