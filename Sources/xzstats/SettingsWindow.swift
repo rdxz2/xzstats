@@ -27,15 +27,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         topInterval.target = self
         topInterval.action = #selector(topIntervalChanged(_:))
 
-        let topAlert = NSPopUpButton()
-        topAlert.addItems(withTitles: Settings.topAlertTicksOptions.map { n in
-            if n == 0 { return "Off" }
-            return n == 1 ? "1 tick" : "\(n) ticks"
-        })
-        topAlert.selectItem(at: Settings.topAlertTicksOptions.firstIndex(of: Settings.topAlertTicks) ?? 3)
-        topAlert.target = self
-        topAlert.action = #selector(topAlertChanged(_:))
-
         let unit = NSPopUpButton()
         unit.addItems(withTitles: ["MB/s (bytes)", "Mbps (bits)"])
         unit.selectItem(at: Settings.netBits ? 1 : 0)
@@ -68,7 +59,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let rows: [NSView] = [
             NSStackView(views: [NSTextField(labelWithString: "Refresh every"), interval]),
             NSStackView(views: [NSTextField(labelWithString: "Refresh top 10 every"), topInterval]),
-            NSStackView(views: [NSTextField(labelWithString: "Alert if in top 1 more than"), topAlert]),
             menuCol,
             NSStackView(views: [NSTextField(labelWithString: "Network unit"), unit]),
             login,
@@ -104,11 +94,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     @objc private func topIntervalChanged(_ s: NSPopUpButton) {
         Settings.topInterval = Settings.topIntervals[s.indexOfSelectedItem]
-        onChange()
-    }
-
-    @objc private func topAlertChanged(_ s: NSPopUpButton) {
-        Settings.topAlertTicks = Settings.topAlertTicksOptions[s.indexOfSelectedItem]
         onChange()
     }
 

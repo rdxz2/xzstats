@@ -32,14 +32,12 @@ extension Metric {
 enum Settings {
     static let intervals = [1, 2, 3, 5]
     static let topIntervals = [10, 30, 60, 300, 600, 1800]
-    static let topAlertTicksOptions = [0, 1, 2, 3, 5, 10, 15, 30]
     private static let d = UserDefaults.standard
 
     static func registerDefaults() {
         var defaults: [String: Any] = [
             "interval": 2,
             "topInterval": 1800,
-            "topAlertTicks": 3,
             "netBits": false,
             "menuBarGraphs": true,
         ]
@@ -57,11 +55,6 @@ enum Settings {
     static var topInterval: Int {
         get { d.integer(forKey: "topInterval") }
         set { d.set(newValue, forKey: "topInterval") }
-    }
-
-    static var topAlertTicks: Int {
-        get { d.integer(forKey: "topAlertTicks") }
-        set { d.set(newValue, forKey: "topAlertTicks") }
     }
 
     static var netBits: Bool {

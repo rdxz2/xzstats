@@ -1,7 +1,6 @@
 import AppKit
-import UserNotifications
 
-final class StatusController: NSObject, UNUserNotificationCenterDelegate {
+final class StatusController: NSObject {
     private static let sparklineSize = NSSize(width: 28, height: 16)
 
     private let metrics = Metrics()
@@ -12,7 +11,6 @@ final class StatusController: NSObject, UNUserNotificationCenterDelegate {
     private var timer: DispatchSourceTimer?
     private var pauseReasons = Set<String>()
     private var settingsWindow: SettingsWindowController?
-    private var requestedNotificationAuth = false
 
     // cached settings, refreshed by reloadSettings()
     private var menuBarGraphs = true
@@ -23,12 +21,6 @@ final class StatusController: NSObject, UNUserNotificationCenterDelegate {
     private var popupMetric: Metric?
 
     func start() {
-        if Bundle.main.bundleIdentifier != nil {
-            UNUserNotificationCenter.current().delegate = self
-        }
-        top.onAlert = { [weak self] process, metric, duration in
-            self?.sendTopAlert(process: process, metric: metric, duration: duration)
-        }
         popup = PopupController(
             onSettings: { [weak self] in self?.openSettings() },
             onRefreshTop: { [weak self] in self?.refreshTop() }
@@ -82,11 +74,7 @@ final class StatusController: NSObject, UNUserNotificationCenterDelegate {
         sampleSet = shownSet
         bits = Settings.netBits
         interval = Settings.interval
-        top.configure(refreshInterval: Settings.topInterval, alertTicks: Settings.topAlertTicks)
-        if Settings.topAlertTicks > 0 && !requestedNotificationAuth && Bundle.main.bundleIdentifier != nil {
-            requestedNotificationAuth = true
-            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
-        }
+        top.configure(refreshInterval: Settings.topInterval)
         updateLayout()
         metrics.sample(sampleSet) // prime rate-based metrics
         updateBar()
@@ -172,28 +160,6 @@ final class StatusController: NSObject, UNUserNotificationCenterDelegate {
         let metric = Metric.allCases[sender.tag]
         popupMetric = metric
         popup.toggle(shown: [metric], relativeTo: sender, preferredEdge: .minY, metrics: metrics, top: top, bits: bits)
-    }
-
-    private func sendTopAlert(process: String, metric: String, duration: String) {
-        guard Bundle.main.bundleIdentifier != nil else { return }
-        let content = UNMutableNotificationContent()
-        content.title = "xzstats"
-        content.body = "\(process) has been in top 1 \(metric) usage for \(duration)"
-        content.sound = .default
-        let req = UNNotificationRequest(
-            identifier: "xzstats.top.\(metric).\(UUID().uuidString)",
-            content: content,
-            trigger: nil
-        )
-        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
-    }
-
-    func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification,
-        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
-    ) {
-        completionHandler([.banner, .sound])
     }
 
     private func openSettings() {
