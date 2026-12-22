@@ -12,7 +12,6 @@ struct ShareTick {
     /// Shares (0..100) for the ranked top-5 processes, aligned by index.
     let top: [Double]
     let other: Double
-    let free: Double
 }
 
 /// Samples per-process CPU, RAM, and network usage in the background (every min(60s, refreshInterval)),
@@ -297,19 +296,19 @@ final class TopProcesses {
     }
 
     private func buildRAMShareHistory(topNames: [String]) -> [ShareTick] {
-        let total = Double(ramTotal)
-        return intervals.map { iv in
-            guard total > 0 else { return ShareTick(uptime: iv.uptime, top: [], other: 0, free: 0) }
+        intervals.map { iv in
+            let topBytes = topNames.map { Double(iv.ramBytes[$0] ?? 0) }
+            let denom = max(Double(iv.ramUsed), topBytes.reduce(0, +))
+            guard denom > 0 else {
+                return ShareTick(uptime: iv.uptime, top: Array(repeating: 0, count: topNames.count), other: 0)
+            }
             var used = 0.0
-            let top = topNames.map { name -> Double in
-                let pct = max(0, min(Double(iv.ramBytes[name] ?? 0) / total * 100, 100 - used))
+            let top = topBytes.map { bytes -> Double in
+                let pct = max(0, min(bytes / denom * 100, 100 - used))
                 used += pct
                 return pct
             }
-            let totalUsed = min(100, Double(iv.ramUsed) / total * 100)
-            let other = max(0, totalUsed - used)
-            let free = max(0, 100 - used - other)
-            return ShareTick(uptime: iv.uptime, top: top, other: other, free: free)
+            return ShareTick(uptime: iv.uptime, top: top, other: max(0, 100 - used))
         }
     }
 
@@ -357,7 +356,7 @@ final class TopProcesses {
             let map = valuesOf(iv)
             let total = map.values.reduce(0, +)
             guard total > 0 else {
-                return ShareTick(uptime: iv.uptime, top: Array(repeating: 0, count: topNames.count), other: 0, free: 0)
+                return ShareTick(uptime: iv.uptime, top: Array(repeating: 0, count: topNames.count), other: 0)
             }
             var used = 0.0
             let top = topNames.map { name -> Double in
@@ -365,11 +364,11 @@ final class TopProcesses {
                 used += pct
                 return pct
             }
-            return ShareTick(uptime: iv.uptime, top: top, other: max(0, 100 - used), free: 0)
+            return ShareTick(uptime: iv.uptime, top: top, other: max(0, 100 - used))
         }
     }
 
-    private static func snapshotTick(uptime: Double, entries: [TopEntry], ramUsed: UInt64? = nil, ramTotal: UInt64 = 0) -> [ShareTick] {
+    private static func snapshotTick(uptime: Double, entries: [TopEntry]) -> [ShareTick] {
         guard !entries.isEmpty else { return [] }
         var used = 0.0
         let top = entries.prefix(5).map { e -> Double in
@@ -377,12 +376,7 @@ final class TopProcesses {
             used += pct
             return pct
         }
-        if let ramUsed, ramTotal > 0 {
-            let totalUsed = min(100, Double(ramUsed) / Double(ramTotal) * 100)
-            let other = max(0, totalUsed - used)
-            return [ShareTick(uptime: uptime, top: top, other: other, free: max(0, 100 - used - other))]
-        }
-        return [ShareTick(uptime: uptime, top: top, other: max(0, 100 - used), free: 0)]
+        return [ShareTick(uptime: uptime, top: top, other: max(0, 100 - used))]
     }
 
     /// Fallback used only right after startup before the first 1-minute interval exists.
@@ -411,11 +405,24 @@ final class TopProcesses {
         loadHistory = cpuHistory
 
         let totalRam = Double(ramTotal)
-        ram = ramByName.sorted { $0.value > $1.value }.prefix(10).map { name, bytes in
+        let topRAM = ramByName.sorted { $0.value > $1.value }.prefix(10)
+        ram = topRAM.map { name, bytes in
             let s = human(Double(bytes))
             return TopEntry(name: name, avg: s, p90: s, percent: totalRam > 0 ? Double(bytes) / totalRam * 100 : 0)
         }
-        ramHistory = Self.snapshotTick(uptime: snap.uptime, entries: ram, ramUsed: snap.ramUsed, ramTotal: ramTotal)
+        let top5RamBytes = topRAM.prefix(5).map { Double($0.value) }
+        let ramDenom = max(Double(snap.ramUsed), top5RamBytes.reduce(0, +))
+        if ramDenom > 0 {
+            var used = 0.0
+            let top = top5RamBytes.map { b -> Double in
+                let pct = max(0, min(b / ramDenom * 100, 100 - used))
+                used += pct
+                return pct
+            }
+            ramHistory = [ShareTick(uptime: snap.uptime, top: top, other: max(0, 100 - used))]
+        } else {
+            ramHistory = []
+        }
 
         func snapshotNet(_ pick: (UInt64, UInt64) -> UInt64) -> ([TopEntry], [ShareTick]) {
             var byName: [String: UInt64] = [:]

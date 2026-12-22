@@ -13,7 +13,6 @@ enum GraphColor {
     static let netDown = NSColor(srgbRed: 0.22, green: 0.76, blue: 1.0, alpha: 1)
     static let netUp = NSColor(srgbRed: 1.0, green: 0.34, blue: 0.24, alpha: 1)
     static let otherSegment = NSColor(white: 0.48, alpha: 1)
-    static let freeSegment = NSColor(white: 0.16, alpha: 1)
 
     static func accent(for metric: Metric) -> NSColor {
         switch metric {
@@ -373,13 +372,11 @@ private final class ShareBarView: NSView {
                 y += h
             }
             if tick.other > 0.05 {
-                let h = plot.height * CGFloat(tick.other / 100.0)
-                slices.append(Slice(rect: NSRect(x: colRect.minX, y: y, width: colRect.width, height: h), label: isRAM ? "Other / System" : "Other", percent: tick.other, color: GraphColor.otherSegment, rowIndex: nil))
-                y += h
-            }
-            if tick.free > 0.05 {
                 let h = max(0, plot.maxY - y)
-                slices.append(Slice(rect: NSRect(x: colRect.minX, y: y, width: colRect.width, height: h), label: "Free", percent: tick.free, color: GraphColor.freeSegment, rowIndex: nil))
+                slices.append(Slice(rect: NSRect(x: colRect.minX, y: y, width: colRect.width, height: h), label: isRAM ? "Other / System" : "Other", percent: tick.other, color: GraphColor.otherSegment, rowIndex: nil))
+            } else if let last = slices.popLast() {
+                let snapped = NSRect(x: last.rect.minX, y: last.rect.minY, width: last.rect.width, height: max(0, plot.maxY - last.rect.minY))
+                slices.append(Slice(rect: snapped, label: last.label, percent: last.percent, color: last.color, rowIndex: last.rowIndex))
             }
             cols.append((colRect, tick.uptime, slices))
         }
