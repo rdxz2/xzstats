@@ -182,7 +182,21 @@ private final class GraphView: NSView {
         // Dots & value text for each series at snapped timestamp
         let valFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold)
         let timeFont = NSFont.monospacedSystemFont(ofSize: 9, weight: .regular)
-        let tooltip = NSMutableAttributedString()
+        let age = max(0, Int((now - snapped.t).rounded()))
+        let ageText: String
+        if age == 0 {
+            ageText = "now"
+        } else if age < 60 {
+            ageText = "-\(age)s"
+        } else {
+            let m = age / 60, s = age % 60
+            ageText = s == 0 ? "-\(m)m" : "-\(m)m\(s)s"
+        }
+
+        let tooltip = NSMutableAttributedString(
+            string: "\(ageText) · ",
+            attributes: [.font: timeFont, .foregroundColor: GraphColor.axisText]
+        )
         for (i, s) in series.enumerated() {
             guard let pt = s.points.min(by: { abs($0.t - snapped.t) < abs($1.t - snapped.t) }) else { continue }
             let ny = min(max(pt.v / maxY, 0), 1)
@@ -203,21 +217,6 @@ private final class GraphView: NSView {
                 attributes: [.font: valFont, .foregroundColor: s.color]
             ))
         }
-
-        let age = max(0, Int((now - snapped.t).rounded()))
-        let ageText: String
-        if age == 0 {
-            ageText = "now"
-        } else if age < 60 {
-            ageText = "-\(age)s"
-        } else {
-            let m = age / 60, s = age % 60
-            ageText = s == 0 ? "-\(m)m" : "-\(m)m\(s)s"
-        }
-        tooltip.append(NSAttributedString(
-            string: " · \(ageText)",
-            attributes: [.font: timeFont, .foregroundColor: GraphColor.axisText]
-        ))
 
         let textSize = tooltip.size()
         let padX: CGFloat = 5
