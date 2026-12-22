@@ -40,7 +40,7 @@ final class StatusController: NSObject {
         }
 
         reloadSettings()
-        top.tick(nowUptime: Double(DispatchTime.now().uptimeNanoseconds) / 1e9) { [weak self] in
+        top.tick(nowUptime: Double(DispatchTime.now().uptimeNanoseconds) / 1e9, ramUsed: metrics.ramUsed) { [weak self] in
             self?.updatePopupIfOpen()
         }
     }
@@ -124,7 +124,7 @@ final class StatusController: NSObject {
     private func tick() {
         metrics.sample(sampleSet)
         updateBar()
-        top.tick(nowUptime: Double(DispatchTime.now().uptimeNanoseconds) / 1e9) { [weak self] in
+        top.tick(nowUptime: Double(DispatchTime.now().uptimeNanoseconds) / 1e9, ramUsed: metrics.ramUsed) { [weak self] in
             self?.updatePopupIfOpen()
         }
         updatePopupIfOpen()
@@ -150,7 +150,7 @@ final class StatusController: NSObject {
     }
 
     private func refreshTop() {
-        top.refreshNow { [weak self] in
+        top.refreshNow(ramUsed: metrics.ramUsed) { [weak self] in
             self?.updatePopupIfOpen()
         }
         updatePopupIfOpen()

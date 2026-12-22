@@ -12,6 +12,25 @@ enum GraphColor {
     static let swap = NSColor(srgbRed: 1.0, green: 0.65, blue: 0.10, alpha: 1)
     static let netDown = NSColor(srgbRed: 0.22, green: 0.76, blue: 1.0, alpha: 1)
     static let netUp = NSColor(srgbRed: 1.0, green: 0.34, blue: 0.24, alpha: 1)
+    static let otherSegment = NSColor(white: 0.48, alpha: 1)
+    static let freeSegment = NSColor(white: 0.16, alpha: 1)
+
+    static func accent(for metric: Metric) -> NSColor {
+        switch metric {
+        case .cpu, .net: return cpu
+        case .load: return load
+        case .ram: return ram
+        case .swap, .disk: return swap
+        }
+    }
+
+    /// 5 opaque monochromatic shades derived from a base color (rank 0 = brightest).
+    static func shades(from base: NSColor) -> [NSColor] {
+        let dark = NSColor(srgbRed: 0.10, green: 0.10, blue: 0.12, alpha: 1)
+        return [0.0, 0.20, 0.38, 0.54, 0.68].map { frac in
+            frac == 0 ? base : (base.blended(withFraction: frac, of: dark) ?? base)
+        }
+    }
 }
 
 /// Simple 2-minute historical line/area chart drawn with CoreGraphics.
@@ -248,62 +267,463 @@ private final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
-/// One metric card: title, detail value, optional 30m graph, and optional Top 10 table.
-private final class MetricCardView: NSView {
-    static let cardWidth: CGFloat = 320
-    private static let innerWidth: CGFloat = 304
+/// Historical 100% stacked column timeline for top processes (oldest -> newest, Metabase style).
+private final class ShareBarView: NSView {
+    struct HoverItem {
+        let label: String
+        let percent: Double
+        let color: NSColor
+        let isHovered: Bool
+    }
+
+    struct HoverInfo {
+        let age: String
+        let items: [HoverItem]
+        let rowIndex: Int?
+        let midX: CGFloat
+    }
+
+    private struct Slice {
+        let rect: NSRect
+        let label: String
+        let percent: Double
+        let color: NSColor
+        let rowIndex: Int?
+    }
+
+    var barHeight: CGFloat = 92
+    var totalSlots: Int = 30
+    var windowDuration: Double = 1800
+    var ticks: [ShareTick] = [] { didSet { rebuildLayout() } }
+    var topNames: [String] = [] { didSet { rebuildLayout() } }
+    var shades: [NSColor] = [] { didSet { rebuildLayout() } }
+    var isRAM = false
+    var now: Double = 0
+    var onHover: ((HoverInfo?) -> Void)?
+
+    private var columns: [(rect: NSRect, uptime: Double, slices: [Slice])] = []
+    private var hoveredCol: Int?
+    private var hoveredSlice: Int?
+    private var trackingArea: NSTrackingArea?
+
+    private var plotRect: NSRect {
+        NSRect(x: 28, y: 15, width: max(0, bounds.width - 34), height: max(0, bounds.height - 23))
+    }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: 304, height: barHeight) }
+
+    override func layout() {
+        super.layout()
+        rebuildLayout()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let ta = trackingArea { removeTrackingArea(ta) }
+        let ta = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(ta)
+        trackingArea = ta
+    }
+
+    override func mouseEntered(with event: NSEvent) { updateHover(with: event) }
+    override func mouseMoved(with event: NSEvent) { updateHover(with: event) }
+    override func mouseExited(with event: NSEvent) { clearHover() }
+
+    func clearHover() {
+        guard hoveredCol != nil else { return }
+        hoveredCol = nil
+        hoveredSlice = nil
+        needsDisplay = true
+        onHover?(nil)
+    }
+
+    private func rebuildLayout() {
+        let plot = plotRect
+        guard plot.width > 0, plot.height > 0, !ticks.isEmpty else {
+            columns = []
+            needsDisplay = true
+            return
+        }
+        let n = ticks.count
+        let slots = max(n, max(1, totalSlots))
+        let slotW = plot.width / CGFloat(slots)
+        let gap: CGFloat = slots > 1 ? (slotW >= 4 ? 1.5 : (slotW >= 2.5 ? 1 : 0)) : 0
+        let startSlot = slots - n
+        var cols: [(NSRect, Double, [Slice])] = []
+        cols.reserveCapacity(n)
+
+        for (ci, tick) in ticks.enumerated() {
+            let slotIdx = startSlot + ci
+            let x = plot.minX + CGFloat(slotIdx) * slotW
+            let w = (slotIdx == slots - 1 ? plot.maxX - x : slotW - gap)
+            let colRect = NSRect(x: x, y: plot.minY, width: max(0.5, w), height: plot.height)
+            var slices: [Slice] = []
+            var y = plot.minY
+
+            for (ri, pct) in tick.top.enumerated() where pct > 0.05 {
+                let h = plot.height * CGFloat(pct / 100.0)
+                let color = ri < shades.count ? shades[ri] : GraphColor.otherSegment
+                let name = ri < topNames.count ? topNames[ri] : "Process"
+                slices.append(Slice(rect: NSRect(x: colRect.minX, y: y, width: colRect.width, height: h), label: name, percent: pct, color: color, rowIndex: ri))
+                y += h
+            }
+            if tick.other > 0.05 {
+                let h = plot.height * CGFloat(tick.other / 100.0)
+                slices.append(Slice(rect: NSRect(x: colRect.minX, y: y, width: colRect.width, height: h), label: isRAM ? "Other / System" : "Other", percent: tick.other, color: GraphColor.otherSegment, rowIndex: nil))
+                y += h
+            }
+            if tick.free > 0.05 {
+                let h = max(0, plot.maxY - y)
+                slices.append(Slice(rect: NSRect(x: colRect.minX, y: y, width: colRect.width, height: h), label: "Free", percent: tick.free, color: GraphColor.freeSegment, rowIndex: nil))
+            }
+            cols.append((colRect, tick.uptime, slices))
+        }
+        columns = cols
+        needsDisplay = true
+    }
+
+    private func updateHover(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        guard let ci = columns.firstIndex(where: { pt.x >= $0.rect.minX && pt.x <= $0.rect.maxX + 1.5 }) else {
+            clearHover()
+            return
+        }
+        let col = columns[ci]
+        let si = col.slices.firstIndex(where: { pt.y >= $0.rect.minY && pt.y <= $0.rect.maxY }) ?? col.slices.indices.last
+        guard ci != hoveredCol || si != hoveredSlice else { return }
+        hoveredCol = ci
+        hoveredSlice = si
+        needsDisplay = true
+
+        guard !col.slices.isEmpty else {
+            onHover?(nil)
+            return
+        }
+        let items = col.slices.enumerated().map { idx, s in
+            HoverItem(label: s.label, percent: s.percent, color: s.color, isHovered: idx == si)
+        }
+        let rowIdx = si.flatMap { $0 < col.slices.count ? col.slices[$0].rowIndex : nil }
+        onHover?(HoverInfo(age: formatAge(now - col.uptime), items: items, rowIndex: rowIdx, midX: col.rect.midX))
+    }
+
+    private func formatAge(_ delta: Double) -> String {
+        let age = max(0, Int(delta.rounded()))
+        if age < 5 { return "now" }
+        if age < 60 { return "-\(age)s" }
+        let m = age / 60, s = age % 60
+        return s == 0 ? "-\(m)m" : "-\(m)m\(s)s"
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let outer = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let bg = NSBezierPath(roundedRect: outer, xRadius: 6, yRadius: 6)
+        GraphColor.background.setFill()
+        bg.fill()
+        GraphColor.border.setStroke()
+        bg.lineWidth = 1
+        bg.stroke()
+
+        let plot = plotRect
+        guard plot.width > 0, plot.height > 0 else { return }
+
+        // Horizontal gridlines (0%, 50%, 100%)
+        let grid = NSBezierPath()
+        for frac in [0.0, 0.5, 1.0] {
+            let y = plot.minY + plot.height * frac
+            grid.move(to: NSPoint(x: plot.minX, y: y))
+            grid.line(to: NSPoint(x: plot.maxX, y: y))
+        }
+        GraphColor.grid.setStroke()
+        grid.lineWidth = 0.5
+        grid.stroke()
+
+        // Stacked columns
+        for (ci, col) in columns.enumerated() {
+            let dimmed = hoveredCol != nil && hoveredCol != ci
+            for (si, s) in col.slices.enumerated() {
+                let alpha: CGFloat = dimmed ? 0.38 : (hoveredCol == ci && hoveredSlice != nil && hoveredSlice != si ? 0.72 : 1.0)
+                s.color.withAlphaComponent(alpha).setFill()
+                s.rect.fill()
+            }
+            if hoveredCol == ci {
+                NSColor(white: 1, alpha: 0.65).setStroke()
+                let box = NSBezierPath(rect: col.rect.insetBy(dx: 0.5, dy: 0.5))
+                box.lineWidth = 0.75
+                box.stroke()
+            }
+        }
+
+        // Y-axis labels (0%, 50%, 100%) and X-axis time labels
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 8.5, weight: .regular),
+            .foregroundColor: GraphColor.axisText,
+        ]
+        drawAxisLabel("100%", at: NSPoint(x: plot.minX - 3, y: plot.maxY - 9), alignRight: true, attrs: attrs)
+        drawAxisLabel("50%", at: NSPoint(x: plot.minX - 3, y: plot.minY + plot.height * 0.5 - 5), alignRight: true, attrs: attrs)
+        drawAxisLabel("0%", at: NSPoint(x: plot.minX - 3, y: plot.minY - 2), alignRight: true, attrs: attrs)
+
+        drawAxisLabel(formatAge(windowDuration), at: NSPoint(x: plot.minX, y: 2), alignRight: false, attrs: attrs)
+        let midStr = NSAttributedString(string: formatAge(windowDuration * 0.5), attributes: attrs)
+        midStr.draw(at: NSPoint(x: plot.midX - midStr.size().width * 0.5, y: 2))
+        drawAxisLabel("now", at: NSPoint(x: plot.maxX, y: 2), alignRight: true, attrs: attrs)
+    }
+
+    private func drawAxisLabel(_ text: String, at pt: NSPoint, alignRight: Bool, attrs: [NSAttributedString.Key: Any]) {
+        let str = NSAttributedString(string: text, attributes: attrs)
+        let x = alignRight ? pt.x - str.size().width : pt.x
+        str.draw(at: NSPoint(x: x, y: pt.y))
+    }
+}
+
+/// One Top-10 process row with color dot and faint proportional background bar.
+private final class TopRowView: NSView {
+    let name = NSTextField(labelWithString: "")
+    let avg: NSTextField
+    let p90: NSTextField
+    let pct: NSTextField
+
+    private var fraction: CGFloat = 0
+    private var barColor: NSColor = .clear
+    private var dotColor: NSColor = .clear
+    private var isHighlighted = false
+
+    init(width: CGFloat, avg: NSTextField, p90: NSTextField, pct: NSTextField) {
+        self.avg = avg
+        self.p90 = p90
+        self.pct = pct
+        super.init(frame: .zero)
+
+        name.font = .systemFont(ofSize: 10.5, weight: .regular)
+        name.lineBreakMode = .byTruncatingTail
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        name.setContentHuggingPriority(.init(1), for: .horizontal)
+
+        let stack = NSStackView(views: [name, avg, p90, pct])
+        stack.orientation = .horizontal
+        stack.distribution = .fill
+        stack.alignment = .centerY
+        stack.spacing = 6
+        stack.edgeInsets = NSEdgeInsets(top: 1, left: 12, bottom: 1, right: 2)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: width),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(entry: TopEntry, barColor: NSColor, dotColor: NSColor) {
+        name.stringValue = entry.name
+        avg.stringValue = entry.avg
+        p90.stringValue = entry.p90
+        pct.stringValue = String(format: "%.1f%%", entry.percent)
+        self.fraction = CGFloat(min(max(entry.percent / 100.0, 0), 1))
+        self.barColor = barColor
+        self.dotColor = dotColor
+        needsDisplay = true
+    }
+
+    func setHighlighted(_ highlighted: Bool) {
+        guard isHighlighted != highlighted else { return }
+        isHighlighted = highlighted
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if isHighlighted {
+            let full = NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3)
+            barColor.withAlphaComponent(0.12).setFill()
+            full.fill()
+        }
+        if fraction > 0 {
+            let barW = max(2, bounds.width * fraction)
+            let bar = NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: barW, height: bounds.height), xRadius: 3, yRadius: 3)
+            barColor.withAlphaComponent(isHighlighted ? 0.30 : 0.14).setFill()
+            bar.fill()
+        }
+        let dot = NSBezierPath(ovalIn: NSRect(x: 3, y: (bounds.height - 6) * 0.5, width: 6, height: 6))
+        dotColor.setFill()
+        dot.fill()
+    }
+}
+
+/// Reusable top-process section: optional title, historical stacked bar, column header, and rows.
+private final class TopSectionView: NSView {
     private static let avgWidth: CGFloat = 50
     private static let p90Width: CGFloat = 50
     private static let pctWidth: CGFloat = 44
 
-    private struct TopRow {
-        let stack: NSStackView
-        let name: NSTextField
-        let avg: NSTextField
-        let p90: NSTextField
-        let pct: NSTextField
-    }
-
-    let metric: Metric
-    private let detailLabel = NSTextField(wrappingLabelWithString: "")
-    private let graphView = GraphView()
-    private let topSection = NSStackView()
-    private let topRows: [TopRow]
+    let shareBar = ShareBarView()
+    private let shades: [NSColor]
+    private let rows: [TopRowView]
     private let emptyLabel = NSTextField(labelWithString: "No activity yet")
 
-    init(metric: Metric) {
-        self.metric = metric
+    var onHover: ((ShareBarView.HoverInfo?, ShareBarView) -> Void)?
 
-        func makeCol(_ width: CGFloat, color: NSColor, size: CGFloat = 10) -> NSTextField {
+    init(title: String?, color: NSColor, width: CGFloat, rowCount: Int, barHeight: CGFloat, pctHeader: String, isRAM: Bool) {
+        self.shades = GraphColor.shades(from: color)
+
+        func makeCol(_ w: CGFloat, color: NSColor, size: CGFloat = 10) -> NSTextField {
             let f = NSTextField(labelWithString: "")
             f.font = .monospacedSystemFont(ofSize: size, weight: .regular)
             f.textColor = color
             f.alignment = .right
             f.setContentHuggingPriority(.required, for: .horizontal)
             f.setContentCompressionResistancePriority(.required, for: .horizontal)
-            f.widthAnchor.constraint(equalToConstant: width).isActive = true
+            f.widthAnchor.constraint(equalToConstant: w).isActive = true
             return f
         }
 
-        let hasTop = metric == .cpu || metric == .load || metric == .ram || metric == .net
-        topRows = hasTop ? (0..<10).map { _ in
-            let name = NSTextField(labelWithString: "")
-            name.font = .systemFont(ofSize: 10.5, weight: .regular)
-            name.lineBreakMode = .byTruncatingTail
-            name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            name.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        rows = (0..<rowCount).map { _ in
+            TopRowView(
+                width: width,
+                avg: makeCol(Self.avgWidth, color: .secondaryLabelColor),
+                p90: makeCol(Self.p90Width, color: .secondaryLabelColor),
+                pct: makeCol(Self.pctWidth, color: .labelColor)
+            )
+        }
 
-            let avg = makeCol(Self.avgWidth, color: .secondaryLabelColor)
-            let p90 = makeCol(Self.p90Width, color: .secondaryLabelColor)
-            let pct = makeCol(Self.pctWidth, color: .labelColor)
+        super.init(frame: .zero)
+        shareBar.barHeight = barHeight
+        shareBar.shades = shades
+        shareBar.isRAM = isRAM
 
-            let row = NSStackView(views: [name, avg, p90, pct])
-            row.orientation = .horizontal
-            row.alignment = .centerY
-            row.spacing = 6
-            row.widthAnchor.constraint(equalToConstant: Self.innerWidth).isActive = true
-            return TopRow(stack: row, name: name, avg: avg, p90: p90, pct: pct)
-        } : []
+        let nameCol = NSTextField(labelWithString: "Process")
+        nameCol.font = .systemFont(ofSize: 9.5, weight: .medium)
+        nameCol.textColor = .tertiaryLabelColor
+        nameCol.setContentHuggingPriority(.init(1), for: .horizontal)
+
+        let avgCol = makeCol(Self.avgWidth, color: .tertiaryLabelColor, size: 9.5)
+        avgCol.stringValue = "Avg"
+        let p90Col = makeCol(Self.p90Width, color: .tertiaryLabelColor, size: 9.5)
+        p90Col.stringValue = "P90"
+        let pctCol = makeCol(Self.pctWidth, color: .tertiaryLabelColor, size: 9.5)
+        pctCol.stringValue = pctHeader
+
+        let colHeader = NSStackView(views: [nameCol, avgCol, p90Col, pctCol])
+        colHeader.orientation = .horizontal
+        colHeader.distribution = .fill
+        colHeader.alignment = .centerY
+        colHeader.spacing = 6
+        colHeader.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 2)
+        colHeader.widthAnchor.constraint(equalToConstant: width).isActive = true
+
+        emptyLabel.font = .systemFont(ofSize: 10.5, weight: .regular)
+        emptyLabel.textColor = .tertiaryLabelColor
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 2
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        if let title {
+            let header = NSTextField(labelWithString: title)
+            header.font = .systemFont(ofSize: 10.5, weight: .semibold)
+            header.textColor = color
+            stack.addArrangedSubview(header)
+            stack.setCustomSpacing(3, after: header)
+        }
+        stack.addArrangedSubview(shareBar)
+        stack.setCustomSpacing(4, after: shareBar)
+        stack.addArrangedSubview(colHeader)
+        stack.setCustomSpacing(3, after: colHeader)
+        for row in rows { stack.addArrangedSubview(row) }
+        stack.addArrangedSubview(emptyLabel)
+
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+
+        shareBar.onHover = { [weak self] info in
+            guard let self else { return }
+            for (i, row) in self.rows.enumerated() {
+                row.setHighlighted(info?.rowIndex == i)
+            }
+            self.onHover?(info, self.shareBar)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func clearHover() {
+        shareBar.clearHover()
+    }
+
+    func update(entries: [TopEntry], history: [ShareTick], windowDuration: Double, sampleInterval: Double, now: Double) {
+        emptyLabel.isHidden = !entries.isEmpty
+        shareBar.isHidden = entries.isEmpty || history.isEmpty
+        shareBar.now = now
+        shareBar.windowDuration = windowDuration
+        shareBar.totalSlots = max(1, Int((windowDuration / max(sampleInterval, 1)).rounded()))
+        shareBar.topNames = entries.prefix(5).map(\.name)
+        shareBar.ticks = history
+
+        for (i, row) in rows.enumerated() {
+            if i < entries.count {
+                let color = i < shades.count ? shades[i] : GraphColor.otherSegment
+                row.isHidden = false
+                row.configure(entry: entries[i], barColor: color, dotColor: color)
+            } else {
+                row.isHidden = true
+            }
+        }
+    }
+}
+
+/// One metric card: title, detail value, optional 2m graph, and optional Top process section(s).
+private final class MetricCardView: NSView {
+    static let cardWidth: CGFloat = 320
+    private static let innerWidth: CGFloat = 304
+
+    let metric: Metric
+    private let detailLabel = NSTextField(wrappingLabelWithString: "")
+    private let graphView = GraphView()
+    private let sections: [TopSectionView]
+    private let hoverBadge = NSView()
+    private let hoverLabel = NSTextField(labelWithString: "")
+    private var hoverBadgeLeading: NSLayoutConstraint?
+    private var hoverBadgeCenterY: NSLayoutConstraint?
+
+    init(metric: Metric) {
+        self.metric = metric
+
+        switch metric {
+        case .cpu, .load, .ram:
+            sections = [TopSectionView(
+                title: nil,
+                color: GraphColor.accent(for: metric),
+                width: Self.innerWidth,
+                rowCount: 10,
+                barHeight: 92,
+                pctHeader: metric == .ram ? "%RAM" : "Share",
+                isRAM: metric == .ram
+            )]
+        case .net:
+            sections = [
+                TopSectionView(title: "↓ Download", color: GraphColor.netDown, width: Self.innerWidth, rowCount: 5, barHeight: 72, pctHeader: "Share", isRAM: false),
+                TopSectionView(title: "↑ Upload", color: GraphColor.netUp, width: Self.innerWidth, rowCount: 5, barHeight: 72, pctHeader: "Share", isRAM: false),
+            ]
+        case .swap, .disk:
+            sections = []
+        }
 
         super.init(frame: .zero)
         wantsLayer = true
@@ -332,36 +752,12 @@ private final class MetricCardView: NSView {
             stack.addArrangedSubview(graphView)
         }
 
-        if hasTop {
-            let nameCol = NSTextField(labelWithString: "Process")
-            nameCol.font = .systemFont(ofSize: 9.5, weight: .medium)
-            nameCol.textColor = .tertiaryLabelColor
-            nameCol.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-            let avgCol = makeCol(Self.avgWidth, color: .tertiaryLabelColor, size: 9.5)
-            avgCol.stringValue = "Avg"
-            let p90Col = makeCol(Self.p90Width, color: .tertiaryLabelColor, size: 9.5)
-            p90Col.stringValue = "P90"
-            let pctCol = makeCol(Self.pctWidth, color: .tertiaryLabelColor, size: 9.5)
-            pctCol.stringValue = metric == .ram ? "%RAM" : "Share"
-
-            let colHeader = NSStackView(views: [nameCol, avgCol, p90Col, pctCol])
-            colHeader.orientation = .horizontal
-            colHeader.alignment = .centerY
-            colHeader.spacing = 6
-            colHeader.widthAnchor.constraint(equalToConstant: Self.innerWidth).isActive = true
-
-            emptyLabel.font = .systemFont(ofSize: 10.5, weight: .regular)
-            emptyLabel.textColor = .tertiaryLabelColor
-
-            topSection.orientation = .vertical
-            topSection.alignment = .leading
-            topSection.spacing = 2
-            topSection.addArrangedSubview(colHeader)
-            topSection.setCustomSpacing(3, after: colHeader)
-            for row in topRows { topSection.addArrangedSubview(row.stack) }
-            topSection.addArrangedSubview(emptyLabel)
-            stack.addArrangedSubview(topSection)
+        for (i, sec) in sections.enumerated() {
+            if i > 0 { stack.setCustomSpacing(8, after: sections[i - 1]) }
+            stack.addArrangedSubview(sec)
+            sec.onHover = { [weak self] info, bar in
+                self?.handleShareHover(info: info, bar: bar)
+            }
         }
 
         addSubview(stack)
@@ -372,6 +768,32 @@ private final class MetricCardView: NSView {
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
+
+        if !sections.isEmpty {
+            hoverBadge.wantsLayer = true
+            hoverBadge.layer?.cornerRadius = 6
+            hoverBadge.layer?.backgroundColor = NSColor(white: 0.08, alpha: 0.95).cgColor
+            hoverBadge.layer?.borderWidth = 0.75
+            hoverBadge.layer?.borderColor = NSColor(white: 1, alpha: 0.28).cgColor
+            hoverBadge.isHidden = true
+            hoverBadge.translatesAutoresizingMaskIntoConstraints = false
+
+            hoverLabel.maximumNumberOfLines = 0
+            hoverLabel.usesSingleLineMode = false
+            hoverLabel.translatesAutoresizingMaskIntoConstraints = false
+            hoverBadge.addSubview(hoverLabel)
+            addSubview(hoverBadge)
+
+            let leading = hoverBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8)
+            hoverBadgeLeading = leading
+            NSLayoutConstraint.activate([
+                hoverLabel.topAnchor.constraint(equalTo: hoverBadge.topAnchor, constant: 5),
+                hoverLabel.bottomAnchor.constraint(equalTo: hoverBadge.bottomAnchor, constant: -5),
+                hoverLabel.leadingAnchor.constraint(equalTo: hoverBadge.leadingAnchor, constant: 7),
+                hoverLabel.trailingAnchor.constraint(equalTo: hoverBadge.trailingAnchor, constant: -7),
+                leading,
+            ])
+        }
     }
 
     @available(*, unavailable)
@@ -379,6 +801,57 @@ private final class MetricCardView: NSView {
 
     func clearHover() {
         graphView.clearHover()
+        for sec in sections { sec.clearHover() }
+    }
+
+    private func handleShareHover(info: ShareBarView.HoverInfo?, bar: ShareBarView) {
+        guard let info else {
+            hoverBadge.isHidden = true
+            return
+        }
+        let body = NSMutableAttributedString()
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 1.5
+        let headerFont = NSFont.monospacedSystemFont(ofSize: 9, weight: .semibold)
+        let regularFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .regular)
+        let boldFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold)
+
+        body.append(NSAttributedString(string: "\(info.age)\n", attributes: [
+            .font: headerFont,
+            .foregroundColor: GraphColor.axisText,
+            .paragraphStyle: para,
+        ]))
+
+        for (i, item) in info.items.enumerated() {
+            let name = item.label.count > 16 ? String(item.label.prefix(15)) + "…" : item.label
+            let padded = name.padding(toLength: 16, withPad: " ", startingAt: 0)
+            let pctStr = String(format: "%5.1f%%", item.percent)
+            let lineFont = item.isHovered ? boldFont : regularFont
+            let textColor = item.isHovered ? NSColor.white : NSColor(white: 0.85, alpha: 1)
+
+            body.append(NSAttributedString(string: "● ", attributes: [
+                .font: lineFont,
+                .foregroundColor: item.color,
+                .paragraphStyle: para,
+            ]))
+            body.append(NSAttributedString(string: "\(padded) \(pctStr)\(i + 1 < info.items.count ? "\n" : "")", attributes: [
+                .font: lineFont,
+                .foregroundColor: textColor,
+                .paragraphStyle: para,
+            ]))
+        }
+
+        hoverLabel.attributedStringValue = body
+        let badgeW = ceil(hoverLabel.intrinsicContentSize.width) + 14
+        let colX = 8 + info.midX
+        let targetX = info.midX < Self.innerWidth * 0.5 ? colX + 10 : colX - badgeW - 10
+        hoverBadgeLeading?.constant = min(max(targetX, 8), Self.cardWidth - 8 - badgeW)
+
+        hoverBadgeCenterY?.isActive = false
+        let cy = hoverBadge.centerYAnchor.constraint(equalTo: bar.centerYAnchor)
+        cy.isActive = true
+        hoverBadgeCenterY = cy
+        hoverBadge.isHidden = false
     }
 
     func update(metrics: Metrics, top: TopProcesses, bits: Bool, now: Double) {
@@ -439,20 +912,12 @@ private final class MetricCardView: NSView {
             graphView.needsDisplay = true
         }
 
-        guard !topRows.isEmpty else { return }
-        let entries = top.entries(for: metric)
-        emptyLabel.isHidden = !entries.isEmpty
-        for (i, row) in topRows.enumerated() {
-            if i < entries.count {
-                let e = entries[i]
-                row.stack.isHidden = false
-                row.name.stringValue = e.name
-                row.avg.stringValue = e.avg
-                row.p90.stringValue = e.p90
-                row.pct.stringValue = String(format: "%.1f%%", e.percent)
-            } else {
-                row.stack.isHidden = true
-            }
+        guard !sections.isEmpty else { return }
+        if metric == .net {
+            sections[0].update(entries: top.netDown, history: top.netDownHistory, windowDuration: top.windowDuration, sampleInterval: top.sampleInterval, now: now)
+            sections[1].update(entries: top.netUp, history: top.netUpHistory, windowDuration: top.windowDuration, sampleInterval: top.sampleInterval, now: now)
+        } else {
+            sections[0].update(entries: top.entries(for: metric), history: top.history(for: metric), windowDuration: top.windowDuration, sampleInterval: top.sampleInterval, now: now)
         }
     }
 }
