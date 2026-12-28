@@ -58,7 +58,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         let rows: [NSView] = [
             NSStackView(views: [NSTextField(labelWithString: "Refresh every"), interval]),
-            NSStackView(views: [NSTextField(labelWithString: "Refresh top 10 every"), topInterval]),
+            NSStackView(views: [NSTextField(labelWithString: "Top 10 window"), topInterval]),
             menuCol,
             NSStackView(views: [NSTextField(labelWithString: "Network unit"), unit]),
             login,

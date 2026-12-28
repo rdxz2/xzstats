@@ -23,11 +23,12 @@ enum GraphColor {
         }
     }
 
-    /// 5 opaque monochromatic shades derived from a base color (rank 0 = brightest).
-    static func shades(from base: NSColor) -> [NSColor] {
+    /// Opaque monochromatic shades, one per table row, derived from a base color (rank 0 = brightest).
+    static func shades(from base: NSColor, count: Int) -> [NSColor] {
         let dark = NSColor(srgbRed: 0.10, green: 0.10, blue: 0.12, alpha: 1)
-        return [0.0, 0.20, 0.38, 0.54, 0.68].map { frac in
-            frac == 0 ? base : (base.blended(withFraction: frac, of: dark) ?? base)
+        return (0..<count).map { i in
+            let frac = 0.72 * CGFloat(i) / CGFloat(count - 1)
+            return frac == 0 ? base : (base.blended(withFraction: frac, of: dark) ?? base)
         }
     }
 }
@@ -570,7 +571,7 @@ private final class TopSectionView: NSView {
     var onHover: ((ShareBarView.HoverInfo?, ShareBarView) -> Void)?
 
     init(title: String?, color: NSColor, width: CGFloat, rowCount: Int, barHeight: CGFloat, pctHeader: String, isRAM: Bool) {
-        self.shades = GraphColor.shades(from: color)
+        self.shades = GraphColor.shades(from: color, count: rowCount)
 
         func makeCol(_ w: CGFloat, color: NSColor, size: CGFloat = 10) -> NSTextField {
             let f = NSTextField(labelWithString: "")
@@ -670,7 +671,7 @@ private final class TopSectionView: NSView {
         shareBar.now = now
         shareBar.windowDuration = windowDuration
         shareBar.totalSlots = max(1, Int((windowDuration / max(sampleInterval, 1)).rounded()))
-        shareBar.topNames = entries.prefix(5).map(\.name)
+        shareBar.topNames = entries.map(\.name)
         shareBar.ticks = history
 
         for (i, row) in rows.enumerated() {

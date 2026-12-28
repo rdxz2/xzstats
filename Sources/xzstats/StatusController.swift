@@ -74,7 +74,7 @@ final class StatusController: NSObject {
         sampleSet = shownSet
         bits = Settings.netBits
         interval = Settings.interval
-        top.configure(refreshInterval: Settings.topInterval)
+        top.configure(window: Settings.topInterval)
         updateLayout()
         metrics.sample(sampleSet) // prime rate-based metrics
         updateBar()

@@ -9,16 +9,15 @@ struct TopEntry {
 
 struct ShareTick {
     let uptime: Double
-    /// Shares (0..100) for the ranked top-5 processes, aligned by index.
+    /// Shares (0..100) for the processes in the table, aligned by row index.
     let top: [Double]
     let other: Double
 }
 
-/// Samples per-process CPU, RAM, and network usage in the background (every min(60s, refreshInterval)),
-/// keeping a rolling window matching the configured refresh interval to compute average and p90 per process.
-/// Displayed top-10 lists refresh on the configured schedule or on manual refresh.
+/// Samples per-process CPU, RAM, and network usage in the background (every min(60s, window)),
+/// keeping a rolling window to compute average and p90 per process.
+/// Tables and share charts are re-ranked together on every sample.
 final class TopProcesses {
-    private(set) var displayRefreshInterval: Double = 1800
     private(set) var windowDuration: Double = 1800
     private(set) var sampleInterval: Double = 60
 
@@ -54,7 +53,6 @@ final class TopProcesses {
     private var lastRaw: RawSnapshot?
     private var intervals: [IntervalSample] = []
     private var lastSampleUptime: Double = 0
-    private var lastDisplayUptime: Double = 0
     private(set) var isRefreshing = false
 
     private(set) var cpu: [TopEntry] = []
@@ -96,35 +94,24 @@ final class TopProcesses {
         }
     }
 
-    func configure(refreshInterval: Int) {
-        let newRefresh = Double(max(refreshInterval, 1))
-        guard newRefresh != displayRefreshInterval else { return }
-        displayRefreshInterval = newRefresh
-        windowDuration = newRefresh
-        sampleInterval = min(60.0, newRefresh)
+    func configure(window: Int) {
+        windowDuration = Double(window)
+        sampleInterval = min(60.0, windowDuration)
         if let latest = lastRaw {
             let cutoff = latest.uptime - windowDuration
             intervals.removeAll { $0.uptime < cutoff }
         }
     }
 
-    /// Called from the main tick loop. Samples in the background and publishes top-10
-    /// on startup and every `displayRefreshInterval` seconds.
+    /// Called from the main tick loop. Samples in the background every `sampleInterval` seconds.
     func tick(nowUptime: Double, ramUsed: UInt64, onDisplayUpdate: (() -> Void)? = nil) {
         guard lastSampleUptime == 0 || nowUptime - lastSampleUptime >= sampleInterval else { return }
         lastSampleUptime = nowUptime
-        let shouldPublish = lastDisplayUptime == 0 || nowUptime - lastDisplayUptime >= displayRefreshInterval
-        if shouldPublish { lastDisplayUptime = nowUptime }
-        collect(publish: shouldPublish, ramUsed: ramUsed, completion: onDisplayUpdate)
+        refreshNow(ramUsed: ramUsed, completion: onDisplayUpdate)
     }
 
-    /// Immediately takes a fresh sample and publishes updated top-10 lists.
-    /// Does not reset the fixed display refresh schedule.
+    /// Immediately takes a fresh sample. Does not reset the sampling schedule.
     func refreshNow(ramUsed: UInt64, completion: (() -> Void)? = nil) {
-        collect(publish: true, ramUsed: ramUsed, completion: completion)
-    }
-
-    private func collect(publish: Bool, ramUsed: UInt64, completion: (() -> Void)?) {
         guard !isRefreshing else { return }
         isRefreshing = true
         queue.async { [weak self] in
@@ -137,11 +124,7 @@ final class TopProcesses {
 
             DispatchQueue.main.async {
                 self.record(snap)
-                if publish {
-                    self.recompute(latest: snap)
-                } else {
-                    self.recomputeHistoryOnly()
-                }
+                self.recompute(latest: snap)
                 self.isRefreshing = false
                 completion?()
             }
@@ -217,20 +200,6 @@ final class TopProcesses {
         recomputeNet(n: n)
     }
 
-    /// Updates only the per-tick ShareTick timelines when a background sample lands between display refreshes.
-    private func recomputeHistoryOnly() {
-        guard !intervals.isEmpty else { return }
-        sampleCount = intervals.count
-        windowSeconds = intervals.reduce(0) { $0 + $1.dt }
-        let cpuNames = cpu.prefix(5).map(\.name)
-        let cpuTicks = buildShareHistory(topNames: cpuNames) { $0.cpuSecs }
-        cpuHistory = cpuTicks
-        loadHistory = cpuTicks
-        ramHistory = buildRAMShareHistory(topNames: ram.prefix(5).map(\.name))
-        netDownHistory = buildShareHistory(topNames: netDown.prefix(5).map(\.name)) { $0.netDownBytes.mapValues { Double($0) } }
-        netUpHistory = buildShareHistory(topNames: netUp.prefix(5).map(\.name)) { $0.netUpBytes.mapValues { Double($0) } }
-    }
-
     private func recomputeCPUAndLoad(n: Int) {
         var cpuSamples: [String: [Double]] = [:]
         var loadSamples: [String: [Double]] = [:]
@@ -265,7 +234,7 @@ final class TopProcesses {
             return TopEntry(name: item.name, avg: String(format: "%.2f", avg), p90: String(format: "%.2f", p90), percent: item.share)
         }
 
-        let topNames = ranked.prefix(5).map(\.name)
+        let topNames = ranked.map(\.name)
         let ticks = buildShareHistory(topNames: topNames) { $0.cpuSecs }
         cpuHistory = ticks
         loadHistory = ticks
@@ -291,25 +260,8 @@ final class TopProcesses {
             TopEntry(name: $0.name, avg: human($0.avg), p90: human($0.p90), percent: total > 0 ? $0.avg / total * 100 : 0)
         }
 
-        let topNames = ranked.prefix(5).map(\.name)
-        ramHistory = buildRAMShareHistory(topNames: topNames)
-    }
-
-    private func buildRAMShareHistory(topNames: [String]) -> [ShareTick] {
-        intervals.map { iv in
-            let topBytes = topNames.map { Double(iv.ramBytes[$0] ?? 0) }
-            let denom = max(Double(iv.ramUsed), topBytes.reduce(0, +))
-            guard denom > 0 else {
-                return ShareTick(uptime: iv.uptime, top: Array(repeating: 0, count: topNames.count), other: 0)
-            }
-            var used = 0.0
-            let top = topBytes.map { bytes -> Double in
-                let pct = max(0, min(bytes / denom * 100, 100 - used))
-                used += pct
-                return pct
-            }
-            return ShareTick(uptime: iv.uptime, top: top, other: max(0, 100 - used))
-        }
+        let topNames = ranked.map(\.name)
+        ramHistory = buildShareHistory(topNames: topNames, totalOf: { Double($0.ramUsed) }) { $0.ramBytes.mapValues { Double($0) } }
     }
 
     private func recomputeNet(n: Int) {
@@ -334,7 +286,7 @@ final class TopProcesses {
             return (name, avg, p90, share)
         }
         .sorted { $0.avg != $1.avg ? $0.avg > $1.avg : $0.p90 > $1.p90 }
-        .prefix(10)
+        .prefix(5)
 
         let entries = ranked.map {
             TopEntry(
@@ -344,34 +296,39 @@ final class TopProcesses {
                 percent: $0.share
             )
         }
-        let topNames = ranked.prefix(5).map(\.name)
+        let topNames = ranked.map(\.name)
         let history = buildShareHistory(topNames: topNames) { iv in
             bytesOf(iv).mapValues { Double($0) }
         }
         return (entries, history)
     }
 
-    private func buildShareHistory(topNames: [String], valuesOf: (IntervalSample) -> [String: Double]) -> [ShareTick] {
+    /// `totalOf` overrides the 100% base (default: sum of all processes). RAM uses system used memory.
+    private func buildShareHistory(
+        topNames: [String],
+        totalOf: ((IntervalSample) -> Double)? = nil,
+        valuesOf: (IntervalSample) -> [String: Double]
+    ) -> [ShareTick] {
         intervals.map { iv in
             let map = valuesOf(iv)
-            let total = map.values.reduce(0, +)
+            let topValues = topNames.map { map[$0] ?? 0 }
+            let named = topValues.reduce(0, +)
+            let total = max(totalOf?(iv) ?? map.values.reduce(0, +), named)
             guard total > 0 else {
-                return ShareTick(uptime: iv.uptime, top: Array(repeating: 0, count: topNames.count), other: 0)
+                return ShareTick(uptime: iv.uptime, top: topValues, other: 0)
             }
-            var used = 0.0
-            let top = topNames.map { name -> Double in
-                let pct = max(0, min((map[name] ?? 0) / total * 100, 100 - used))
-                used += pct
-                return pct
-            }
-            return ShareTick(uptime: iv.uptime, top: top, other: max(0, 100 - used))
+            return ShareTick(
+                uptime: iv.uptime,
+                top: topValues.map { $0 / total * 100 },
+                other: max(0, 100 - named / total * 100)
+            )
         }
     }
 
     private static func snapshotTick(uptime: Double, entries: [TopEntry]) -> [ShareTick] {
         guard !entries.isEmpty else { return [] }
         var used = 0.0
-        let top = entries.prefix(5).map { e -> Double in
+        let top = entries.map { e -> Double in
             let pct = max(0, min(e.percent, 100 - used))
             used += pct
             return pct
@@ -410,11 +367,11 @@ final class TopProcesses {
             let s = human(Double(bytes))
             return TopEntry(name: name, avg: s, p90: s, percent: totalRam > 0 ? Double(bytes) / totalRam * 100 : 0)
         }
-        let top5RamBytes = topRAM.prefix(5).map { Double($0.value) }
-        let ramDenom = max(Double(snap.ramUsed), top5RamBytes.reduce(0, +))
+        let topRamBytes = topRAM.map { Double($0.value) }
+        let ramDenom = max(Double(snap.ramUsed), topRamBytes.reduce(0, +))
         if ramDenom > 0 {
             var used = 0.0
-            let top = top5RamBytes.map { b -> Double in
+            let top = topRamBytes.map { b -> Double in
                 let pct = max(0, min(b / ramDenom * 100, 100 - used))
                 used += pct
                 return pct
@@ -431,7 +388,7 @@ final class TopProcesses {
                 if b > 0 { byName[n.name, default: 0] += b }
             }
             let total = Double(byName.values.reduce(0, +))
-            let list = byName.sorted { $0.value > $1.value }.prefix(10).map { name, bytes in
+            let list = byName.sorted { $0.value > $1.value }.prefix(5).map { name, bytes in
                 let s = human(Double(bytes), base: 1000)
                 return TopEntry(name: name, avg: s, p90: "–", percent: total > 0 ? Double(bytes) / total * 100 : 0)
             }
