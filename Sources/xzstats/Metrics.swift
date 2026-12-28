@@ -44,6 +44,50 @@ struct RingBuffer {
     }
 }
 
+/// Raw samples for the 2-minute view plus one average per minute for the last 24 hours (in memory only).
+/// The two use different clocks: raw samples use uptime, minutes use a clock that keeps running during sleep.
+struct MetricHistory {
+    private static let bucket: Double = 60
+
+    private var recent: RingBuffer
+    private var minutes = RingBuffer(capacity: 1440)
+    private var bucketStart = 0.0
+    private var sum = 0.0
+    private var n = 0.0
+
+    init(capacity: Int = 150) {
+        recent = RingBuffer(capacity: capacity)
+    }
+
+    /// Seconds on a monotonic clock that includes time asleep, so "-8h" really means 8 hours ago.
+    static func clock() -> Double { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 }
+
+    mutating func append(_ t: Double, _ v: Double, clock: Double) {
+        recent.append(t, v)
+        if n > 0 && clock - bucketStart >= Self.bucket {
+            minutes.append(bucketStart, sum / n)
+            sum = 0
+            n = 0
+        }
+        if n == 0 { bucketStart = clock }
+        sum += v
+        n += 1
+    }
+
+    func points(since cutoff: Double) -> [(t: Double, v: Double)] { recent.points(since: cutoff) }
+
+    /// Points for a popup graph. `now` is the right edge, on the same clock as the points.
+    func points(range: GraphRange) -> (points: [(t: Double, v: Double)], now: Double) {
+        if range == .live {
+            let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
+            return (recent.points(since: now - Double(range.rawValue)), now)
+        }
+        let now = Self.clock()
+        let current = n > 0 ? [(t: bucketStart, v: sum / n)] : []
+        return ((minutes.points(since: now - Double(range.rawValue)) + current), now)
+    }
+}
+
 /// Reads system stats. Only the metrics passed to `sample` are read; the rest cost nothing.
 /// Rate-based values (cpu, net) are nil until two consecutive samples exist.
 final class Metrics {
@@ -67,12 +111,15 @@ final class Metrics {
     var downTotal: UInt64 = 0
     var upTotal: UInt64 = 0
 
-    private(set) var cpuHistory = RingBuffer()
-    private(set) var loadHistory = RingBuffer()
-    private(set) var ramHistory = RingBuffer()
-    private(set) var swapHistory = RingBuffer(capacity: 32) // sampled every 5s
-    private(set) var downHistory = RingBuffer()
-    private(set) var upHistory = RingBuffer()
+    private(set) var cpuHistory = MetricHistory()
+    private(set) var loadHistory = MetricHistory()
+    private(set) var ramHistory = MetricHistory()
+    private(set) var swapHistory = MetricHistory(capacity: 32) // sampled every 5s
+    private(set) var downHistory = MetricHistory()
+    private(set) var upHistory = MetricHistory()
+
+    /// Set by `StatusController` from kernel memory pressure events.
+    var pressure = DispatchSource.MemoryPressureEvent.normal
 
     private var prevTicks: (busy: UInt64, total: UInt64)?
     private var prevNet: [UInt16: (rx: UInt32, tx: UInt32)] = [:]
@@ -87,32 +134,33 @@ final class Metrics {
     func sample(_ want: Set<Metric>) {
         let now = DispatchTime.now().uptimeNanoseconds
         let t = Double(now) / 1e9
+        let clock = MetricHistory.clock()
         if want.contains(.cpu) {
             sampleCPU()
-            if let c = cpu { cpuHistory.append(t, c) }
+            if let c = cpu { cpuHistory.append(t, c, clock: clock) }
         } else {
             prevTicks = nil; cpu = nil
         }
         if want.contains(.load) {
             getloadavg(&load, 3)
-            loadHistory.append(t, load[0])
+            loadHistory.append(t, load[0], clock: clock)
         }
         if want.contains(.ram) {
             sampleRAM()
-            ramHistory.append(t, Double(ramUsed))
+            ramHistory.append(t, Double(ramUsed), clock: clock)
         }
         // swap and disk change slowly: refresh at most every 5s / 30s
         if want.contains(.swap) && now - lastSwap >= 5_000_000_000 {
             sampleSwap()
             lastSwap = now
-            swapHistory.append(t, Double(swapUsed))
+            swapHistory.append(t, Double(swapUsed), clock: clock)
         }
         if want.contains(.disk) && now - lastDisk >= 30_000_000_000 { sampleDisk(); lastDisk = now }
         if want.contains(.net) {
             sampleNet(now)
             if let d = down, let u = up {
-                downHistory.append(t, d)
-                upHistory.append(t, u)
+                downHistory.append(t, d, clock: clock)
+                upHistory.append(t, u, clock: clock)
             }
         } else {
             prevNet.removeAll(keepingCapacity: true); down = nil; up = nil
@@ -151,7 +199,8 @@ final class Metrics {
         ramUsed = pages * UInt64(pageSize)
     }
 
-    private func sampleSwap() {
+    /// Also called by the RAM popup, which shows swap even when the swap metric is off.
+    func sampleSwap() {
         var x = xsw_usage()
         var size = MemoryLayout<xsw_usage>.size
         let r = sysctlbyname("vm.swapusage", &x, &size, nil, 0)
@@ -213,7 +262,10 @@ final class Metrics {
             return detail ? String(format: "%.2f  %.2f  %.2f  (1/5/15 min)", load[0], load[1], load[2]) : String(format: "%5.2f", load[0])
         case .ram:
             let pct = Double(ramUsed) / Double(ramTotal) * 100
-            return detail ? "\(human(Double(ramUsed))) / \(human(Double(ramTotal))) (\(String(format: "%.0f", pct))%)" : human(Double(ramUsed), pad: true)
+            guard detail else { return human(Double(ramUsed), pad: true) }
+            let level = pressure == .critical ? "critical" : pressure == .warning ? "high" : "normal"
+            return "\(human(Double(ramUsed))) / \(human(Double(ramTotal))) (\(String(format: "%.0f", pct))%)\n"
+                + "pressure \(level) · swap \(human(Double(swapUsed))) / \(human(Double(swapTotal)))"
         case .swap:
             return detail ? "\(human(Double(swapUsed))) / \(human(Double(swapTotal)))" : human(Double(swapUsed), pad: true)
         case .disk:

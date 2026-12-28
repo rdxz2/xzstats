@@ -2,6 +2,7 @@ import Foundation
 
 struct TopEntry {
     let name: String
+    let now: String
     let avg: String
     let p90: String
     let percent: Double
@@ -16,6 +17,7 @@ struct ShareTick {
 
 /// Samples per-process CPU, RAM, and network usage in the background (every min(60s, window)),
 /// keeping a rolling window to compute average and p90 per process.
+/// Tables rank by window average, or by the latest sample when `Settings.topByNow` is on.
 /// Tables and share charts are re-ranked together on every sample.
 final class TopProcesses {
     private(set) var windowDuration: Double = 1800
@@ -184,6 +186,24 @@ final class TopProcesses {
         intervals.removeAll { $0.uptime < cutoff }
     }
 
+    /// Re-rank existing samples after the sort order changed.
+    func rerank() {
+        if let latest = lastRaw { recompute(latest: latest) }
+    }
+
+    /// Avg, p90 and latest value per process, best 'count' first.
+    private func rank(_ samples: [String: [Double]], latest: [String: Double], count: Int) -> [(name: String, now: Double, avg: Double, p90: Double)] {
+        let n = intervals.count
+        let byNow = Settings.topByNow
+        let all = samples.map { name, vals in
+            (name: name, now: latest[name] ?? 0, avg: vals.reduce(0, +) / Double(n), p90: Self.p90(vals, totalSamples: n))
+        }
+        return Array(all.sorted { a, b in
+            if byNow && a.now != b.now { return a.now > b.now }
+            return a.avg != b.avg ? a.avg > b.avg : a.p90 > b.p90
+        }.prefix(count))
+    }
+
     private func recompute(latest: RawSnapshot) {
         lastUpdated = latest.wallDate
         sampleCount = intervals.count
@@ -194,113 +214,72 @@ final class TopProcesses {
             return
         }
 
-        let n = intervals.count
-        recomputeCPUAndLoad(n: n)
-        recomputeRAM(n: n)
-        recomputeNet(n: n)
+        recomputeCPUAndLoad()
+        recomputeRAM()
+        recomputeNet()
     }
 
-    private func recomputeCPUAndLoad(n: Int) {
-        var cpuSamples: [String: [Double]] = [:]
-        var loadSamples: [String: [Double]] = [:]
-        var totalCpuSecs: [String: Double] = [:]
-
+    private func recomputeCPUAndLoad() {
+        // CPU seconds per wall second = load; CPU% is the same number spread over all cores.
+        var samples: [String: [Double]] = [:]
+        var totalSecs: [String: Double] = [:]
         for iv in intervals {
             for (name, secs) in iv.cpuSecs {
-                totalCpuSecs[name, default: 0] += secs
-                cpuSamples[name, default: []].append(secs / (iv.dt * cores) * 100)
-                loadSamples[name, default: []].append(secs / iv.dt)
+                totalSecs[name, default: 0] += secs
+                samples[name, default: []].append(secs / iv.dt)
             }
         }
+        let last = intervals.last!
+        let grandTotal = totalSecs.values.reduce(0, +)
+        let ranked = rank(samples, latest: last.cpuSecs.mapValues { $0 / last.dt }, count: 10)
 
-        let grandTotal = totalCpuSecs.values.reduce(0, +)
-        let ranked = cpuSamples.map { name, vals -> (name: String, avg: Double, p90: Double, share: Double) in
-            let avg = vals.reduce(0, +) / Double(n)
-            let p90 = Self.p90(vals, totalSamples: n)
-            let share = grandTotal > 0 ? (totalCpuSecs[name] ?? 0) / grandTotal * 100 : 0
-            return (name, avg, p90, share)
+        func entries(_ format: (Double) -> String) -> [TopEntry] {
+            ranked.map {
+                TopEntry(name: $0.name, now: format($0.now), avg: format($0.avg), p90: format($0.p90),
+                         percent: grandTotal > 0 ? (totalSecs[$0.name] ?? 0) / grandTotal * 100 : 0)
+            }
         }
-        .sorted { $0.avg != $1.avg ? $0.avg > $1.avg : $0.p90 > $1.p90 }
-        .prefix(10)
-
-        cpu = ranked.map {
-            TopEntry(name: $0.name, avg: String(format: "%.1f%%", $0.avg), p90: String(format: "%.1f%%", $0.p90), percent: $0.share)
-        }
-
-        load = ranked.map { item in
-            let vals = loadSamples[item.name] ?? []
-            let avg = vals.reduce(0, +) / Double(n)
-            let p90 = Self.p90(vals, totalSamples: n)
-            return TopEntry(name: item.name, avg: String(format: "%.2f", avg), p90: String(format: "%.2f", p90), percent: item.share)
-        }
-
-        let topNames = ranked.map(\.name)
-        let ticks = buildShareHistory(topNames: topNames) { $0.cpuSecs }
-        cpuHistory = ticks
-        loadHistory = ticks
+        cpu = entries { String(format: "%.1f%%", $0 / cores * 100) }
+        load = entries { String(format: "%.2f", $0) }
+        cpuHistory = buildShareHistory(topNames: ranked.map(\.name)) { $0.cpuSecs }
+        loadHistory = cpuHistory
     }
 
-    private func recomputeRAM(n: Int) {
-        var ramSamples: [String: [Double]] = [:]
+    private func recomputeRAM() {
+        var samples: [String: [Double]] = [:]
         for iv in intervals {
-            for (name, bytes) in iv.ramBytes {
-                ramSamples[name, default: []].append(Double(bytes))
-            }
+            for (name, bytes) in iv.ramBytes { samples[name, default: []].append(Double(bytes)) }
         }
-        let total = Double(ramTotal)
-        let ranked = ramSamples.map { name, vals -> (name: String, avg: Double, p90: Double) in
-            let avg = vals.reduce(0, +) / Double(n)
-            let p90 = Self.p90(vals, totalSamples: n)
-            return (name, avg, p90)
-        }
-        .sorted { $0.avg != $1.avg ? $0.avg > $1.avg : $0.p90 > $1.p90 }
-        .prefix(10)
-
+        let ranked = rank(samples, latest: intervals.last!.ramBytes.mapValues { Double($0) }, count: 10)
         ram = ranked.map {
-            TopEntry(name: $0.name, avg: human($0.avg), p90: human($0.p90), percent: total > 0 ? $0.avg / total * 100 : 0)
+            TopEntry(name: $0.name, now: human($0.now), avg: human($0.avg), p90: human($0.p90), percent: $0.avg / Double(ramTotal) * 100)
         }
-
-        let topNames = ranked.map(\.name)
-        ramHistory = buildShareHistory(topNames: topNames, totalOf: { Double($0.ramUsed) }) { $0.ramBytes.mapValues { Double($0) } }
+        ramHistory = buildShareHistory(topNames: ranked.map(\.name), totalOf: { Double($0.ramUsed) }) { $0.ramBytes.mapValues { Double($0) } }
     }
 
-    private func recomputeNet(n: Int) {
-        (netDown, netDownHistory) = recomputeNetDirection(n: n) { $0.netDownBytes }
-        (netUp, netUpHistory) = recomputeNetDirection(n: n) { $0.netUpBytes }
+    private func recomputeNet() {
+        (netDown, netDownHistory) = recomputeNetDirection { $0.netDownBytes }
+        (netUp, netUpHistory) = recomputeNetDirection { $0.netUpBytes }
     }
 
-    private func recomputeNetDirection(n: Int, bytesOf: (IntervalSample) -> [String: UInt64]) -> ([TopEntry], [ShareTick]) {
-        var rateSamples: [String: [Double]] = [:]
+    private func recomputeNetDirection(bytesOf: (IntervalSample) -> [String: UInt64]) -> ([TopEntry], [ShareTick]) {
+        var samples: [String: [Double]] = [:]
         var totalBytes: [String: UInt64] = [:]
         for iv in intervals {
             for (name, bytes) in bytesOf(iv) {
                 totalBytes[name, default: 0] += bytes
-                rateSamples[name, default: []].append(Double(bytes) / iv.dt)
+                samples[name, default: []].append(Double(bytes) / iv.dt)
             }
         }
+        let last = intervals.last!
         let grandTotal = Double(totalBytes.values.reduce(0, +))
-        let ranked = rateSamples.map { name, vals -> (name: String, avg: Double, p90: Double, share: Double) in
-            let avg = vals.reduce(0, +) / Double(n)
-            let p90 = Self.p90(vals, totalSamples: n)
-            let share = grandTotal > 0 ? Double(totalBytes[name] ?? 0) / grandTotal * 100 : 0
-            return (name, avg, p90, share)
-        }
-        .sorted { $0.avg != $1.avg ? $0.avg > $1.avg : $0.p90 > $1.p90 }
-        .prefix(5)
-
+        let ranked = rank(samples, latest: bytesOf(last).mapValues { Double($0) / last.dt }, count: 5)
+        let rate = { (v: Double) in human(v, base: 1000) + "/s" }
         let entries = ranked.map {
-            TopEntry(
-                name: $0.name,
-                avg: human($0.avg, base: 1000) + "/s",
-                p90: human($0.p90, base: 1000) + "/s",
-                percent: $0.share
-            )
+            TopEntry(name: $0.name, now: rate($0.now), avg: rate($0.avg), p90: rate($0.p90),
+                     percent: grandTotal > 0 ? Double(totalBytes[$0.name] ?? 0) / grandTotal * 100 : 0)
         }
-        let topNames = ranked.map(\.name)
-        let history = buildShareHistory(topNames: topNames) { iv in
-            bytesOf(iv).mapValues { Double($0) }
-        }
-        return (entries, history)
+        return (entries, buildShareHistory(topNames: ranked.map(\.name)) { bytesOf($0).mapValues { Double($0) } })
     }
 
     /// `totalOf` overrides the 100% base (default: sum of all processes). RAM uses system used memory.
@@ -351,12 +330,12 @@ final class TopProcesses {
             let pct = pcpu / cores
             let share = cpuTotal > 0 ? pcpu / cpuTotal * 100 : 0
             let s = String(format: "%.1f%%", pct)
-            return TopEntry(name: name, avg: s, p90: s, percent: share)
+            return TopEntry(name: name, now: s, avg: s, p90: s, percent: share)
         }
         load = topCPU.map { name, pcpu in
             let l = String(format: "%.2f", pcpu / 100.0)
             let share = cpuTotal > 0 ? pcpu / cpuTotal * 100 : 0
-            return TopEntry(name: name, avg: l, p90: l, percent: share)
+            return TopEntry(name: name, now: l, avg: l, p90: l, percent: share)
         }
         cpuHistory = Self.snapshotTick(uptime: snap.uptime, entries: cpu)
         loadHistory = cpuHistory
@@ -365,7 +344,7 @@ final class TopProcesses {
         let topRAM = ramByName.sorted { $0.value > $1.value }.prefix(10)
         ram = topRAM.map { name, bytes in
             let s = human(Double(bytes))
-            return TopEntry(name: name, avg: s, p90: s, percent: totalRam > 0 ? Double(bytes) / totalRam * 100 : 0)
+            return TopEntry(name: name, now: s, avg: s, p90: s, percent: totalRam > 0 ? Double(bytes) / totalRam * 100 : 0)
         }
         let topRamBytes = topRAM.map { Double($0.value) }
         let ramDenom = max(Double(snap.ramUsed), topRamBytes.reduce(0, +))
@@ -390,7 +369,7 @@ final class TopProcesses {
             let total = Double(byName.values.reduce(0, +))
             let list = byName.sorted { $0.value > $1.value }.prefix(5).map { name, bytes in
                 let s = human(Double(bytes), base: 1000)
-                return TopEntry(name: name, avg: s, p90: "–", percent: total > 0 ? Double(bytes) / total * 100 : 0)
+                return TopEntry(name: name, now: "–", avg: s, p90: "–", percent: total > 0 ? Double(bytes) / total * 100 : 0)
             }
             return (list, Self.snapshotTick(uptime: snap.uptime, entries: list))
         }
@@ -410,25 +389,19 @@ final class TopProcesses {
 
     // MARK: - Subprocess collectors
 
-    private static func run(_ path: String, _ args: [String]) -> String? {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = args
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = FileHandle.nullDevice
-        do {
-            try p.run()
-        } catch {
-            return nil
+    /// Running processes that a table row with this name stands for.
+    static func processes(named name: String) -> [(pid: Int32, path: String)] {
+        guard let out = runTool("/bin/ps", ["-axo", "pid=,comm="]) else { return [] }
+        return out.split(separator: "\n").compactMap { line in
+            let parts = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+            guard parts.count == 2, let pid = Int32(parts[0]) else { return nil }
+            let path = parts[1].trimmingCharacters(in: .whitespaces)
+            return processName(from: path) == name ? (pid, path) : nil
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return String(data: data, encoding: .utf8)
     }
 
     private static func samplePS() -> [Int32: PsProc] {
-        guard let out = run("/bin/ps", ["-axo", "pid=,pcpu=,rss=,time=,comm="]) else { return [:] }
+        guard let out = runTool("/bin/ps", ["-axo", "pid=,pcpu=,rss=,time=,comm="]) else { return [:] }
         var result: [Int32: PsProc] = [:]
         for line in out.split(separator: "\n") {
             let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
@@ -446,7 +419,7 @@ final class TopProcesses {
     }
 
     private static func sampleNet(psMap: [Int32: PsProc]) -> [Int32: (name: String, rx: UInt64, tx: UInt64)] {
-        guard let out = run("/usr/bin/nettop", ["-P", "-L", "1", "-n", "-J", "bytes_in,bytes_out"]) else { return [:] }
+        guard let out = runTool("/usr/bin/nettop", ["-P", "-L", "1", "-n", "-J", "bytes_in,bytes_out"]) else { return [:] }
         var result: [Int32: (name: String, rx: UInt64, tx: UInt64)] = [:]
         for line in out.split(separator: "\n").dropFirst() {
             let cols = line.split(separator: ",", omittingEmptySubsequences: false)
@@ -495,4 +468,22 @@ final class TopProcesses {
         }
         return path
     }
+}
+
+/// Runs a command line tool and returns its output. Blocks until it exits.
+func runTool(_ path: String, _ args: [String]) -> String? {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: path)
+    p.arguments = args
+    let pipe = Pipe()
+    p.standardOutput = pipe
+    p.standardError = FileHandle.nullDevice
+    do {
+        try p.run()
+    } catch {
+        return nil
+    }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return String(data: data, encoding: .utf8)
 }

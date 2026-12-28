@@ -6,11 +6,13 @@ Minimal macOS menu bar system monitor (CPU usage, CPU load, RAM, swap, disk, net
 - `GEMINI.md` is a symlink to this file. Edit `CLAUDE.md` only.
 - `Package.swift`: Swift package, single executable target `xzstats`, macOS 14+, `-Osize`, no dependencies.
 - `Sources/xzstats/main.swift`: app entry. `--unregister-login` flag removes the login item (used by `uninstall.sh`).
-- `Sources/xzstats/Metrics.swift`: reads system stats, stores 2-minute ring-buffer history, formats text (`human()`, `Metrics.text()`).
-- `Sources/xzstats/TopProcesses.swift`: samples per-process CPU/RAM (`ps`) and network (`nettop`) in the background (every `min(60s, topInterval)` over a rolling `topInterval` window), computes top-10 Avg, P90, and Share/%RAM, and re-ranks on every sample (plus manual refresh). `Settings.topInterval` is the window length only ("Top 10 window", default 1800s / 30m).
-- `Sources/xzstats/PopupController.swift`: unified dashboard `NSPopover` showing all enabled metrics in a 2-column grid (2-minute CoreGraphics `GraphView` + top-10 `Process`/`Avg`/`P90`/`Share` or `%RAM` table for CPU, load, RAM, network) with a manual refresh button. Stacked share columns mirror the table: same rows, order and colors, the rest is gray Other.
+- `Sources/xzstats/Metrics.swift`: reads system stats, stores history (`MetricHistory`: 2 minutes of raw samples plus one average per minute for 24h, in memory only), formats text (`human()`, `Metrics.text()`).
+- `Sources/xzstats/TopProcesses.swift`: samples per-process CPU/RAM (`ps`) and network (`nettop`) in the background (every `min(60s, topInterval)` over a rolling `topInterval` window), computes top-10 Now (latest sample), Avg, P90, and Share/%RAM, and re-ranks on every sample (plus manual refresh). Ranked by Avg or Now (`Settings.topByNow`, click the column header). `Settings.topInterval` is the window length only ("Top 10 window", default 1800s / 30m).
+- `Sources/xzstats/PopupController.swift`: `NSPopover` for the clicked metric (CoreGraphics `GraphView` with a 2m/1h/24h switch + top-10 `Process`/`Now`/`Avg`/`P90`/`Share` or `%RAM` table for CPU, load, RAM, network) with a manual refresh button. Stacked share columns mirror the table: same rows, order and colors, the rest is gray Other.
+- `Sources/xzstats/ProcessMenu.swift`: right-click menu of a top-10 row (Quit, Force Quit with confirmation, Show in Finder). Acts on all processes with that name; `loginwindow` is blocked because quitting it logs the user out.
+- `Sources/xzstats/Battery.swift`: battery lines at the bottom of every popup (time left, watts, health, cycles). Read only while a popup is open; health runs `system_profiler` once per launch.
 - `Sources/xzstats/NowPlaying.swift`: PARKED, compiled but not wired in. Now Playing monitor: `media-control` CLI stream (`brew install media-control`; **required to detect foobar2000**), `DistributedNotificationCenter` + startup AppleScript query (Spotify, Apple Music; needs Automation permission), weak foobar2000 fallback, transport controls.
-- `Sources/xzstats/Sparkline.swift`: 2-minute sparkline series builder and CoreGraphics drawer for menu bar items.
+- `Sources/xzstats/Sparkline.swift`: 2-minute sparkline series builder and CoreGraphics drawer for menu bar items. `signature()` = line height per pixel column; `StatusController` redraws the image only when a column moves by more than one pixel.
 - `Sources/xzstats/StatusController.swift`: per-metric fixed-width `NSStatusItem`s (Cmd-draggable via `autosaveName`, optional 28×16 sparkline next to text, click opens that metric's `PopupController`), timer, sleep/lock pause.
 - `Sources/xzstats/SettingsWindow.swift`: the single AppKit settings window.
 - `Sources/xzstats/Settings.swift`: `Metric` enum and `UserDefaults` settings.
@@ -31,7 +33,8 @@ Minimal macOS menu bar system monitor (CPU usage, CPU load, RAM, swap, disk, net
 - **Fixed-width text.** Bar text uses a monospaced font and padded values (`human(..., pad: true)`, `%3.0f%%`, `%5.2f`) so the width never changes between refreshes. Keep this when adding metrics.
 - **Labels** are one letter, tight to the value: `C` CPU, `L` load, `R` RAM, `S` swap, `D` disk. Network has none (the `↓ ↑` arrows are enough). Defined in `Metric.label` (`Settings.swift`). Keep them short; width is what makes macOS collapse items.
 - **Per-metric status items** with precomputed fixed `statusItem.length` and `autosaveName` (`xzstats.<metric>`) so each metric can be Cmd-dragged independently. Optional 28×16 sparkline image (`Settings.menuBarGraphs`) sits to the right of the text for all metrics except Disk. Clicking an item toggles `PopupController` for that metric. Settings keeps at least one metric enabled, otherwise Settings becomes unreachable.
-- Avoid APIs that go through XPC/IPC services. Example: `URLResourceValues` "important usage" capacity costs about 20ms per call (CacheDelete), so disk uses `statfs`.
+- Memory pressure comes from a kernel event source (no polling). It colors the RAM text orange (high) or red (critical).
+- Avoid APIs that go through XPC/IPC services in the timer path. Example: `URLResourceValues` "important usage" capacity costs about 20ms per call (CacheDelete), so disk uses `statfs`.
 - Network counts only `en*` interfaces (skips loopback and VPN/virtual ones, to avoid double counting). `if_data` counters are 32 bit, so use wrapping subtraction.
 - Settings changes go through `StatusController.reloadSettings()`.
 
@@ -75,6 +78,8 @@ The main thread should be ~99% in `mach_msg` (idle). If it shows `popUpStatusIte
 | 2026-12-28 | Per-column leader slice in share charts (2s, 3 menu bar metrics: CPU, RAM, net; popup closed, incl. 1m top-10) | ~2.1% (100s window, `0:02.76 -> 0:04.86`; even across 20s slices, old build not re-measured), 82MB RSS |
 | 2026-12-28 | Share charts mirror all table rows, leader slice removed (2s, 3 menu bar metrics: CPU, RAM, net; popup closed, incl. 1m top-10) | ~0.84% (85s window, `0:00.30 -> 0:01.01`), 84MB RSS |
 | 2026-12-28 | Tables and share charts re-rank on every 1m sample (2s, 3 menu bar metrics: CPU, RAM, net; popup closed) | ~0.91% (100s window, `0:00.44 -> 0:01.35`), 83MB RSS |
+| 2026-12-28 | Before the next row, re-measured (5s, 3 menu bar metrics: CPU, RAM, net; popup closed) | ~0.95% (110s window, `1:45.47 -> 1:46.51`), 94MB RSS |
+| 2026-12-28 | Skip unchanged sparklines + 24h minute history + pressure events + Now column (5s, same metrics; popup closed) | ~0.82% (110s window, `0:00.42 -> 0:01.32`; Mac in use, one run, so the gain is near noise), 82MB RSS |
 
 Remaining cost is mostly the status item text redraw (Core Animation flush) on each refresh. Ideas not yet tried: default to a 5s interval, redraw only the metrics that changed.
 

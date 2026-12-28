@@ -33,7 +33,16 @@ enum GraphColor {
     }
 }
 
-/// Simple 2-minute historical line/area chart drawn with CoreGraphics.
+/// "-18s", "-1m12s", "-3h5m"; "now" below `nowBelow` seconds.
+private func formatAge(_ delta: Double, nowBelow: Int = 1) -> String {
+    let age = max(0, Int(delta.rounded()))
+    if age < nowBelow { return "now" }
+    if age < 60 { return "-\(age)s" }
+    let (big, small, units) = age < 3600 ? (age / 60, age % 60, ("m", "s")) : (age / 3600, age % 3600 / 60, ("h", "m"))
+    return small == 0 ? "-\(big)\(units.0)" : "-\(big)\(units.0)\(small)\(units.1)"
+}
+
+/// Simple historical line/area chart drawn with CoreGraphics.
 /// Only redrawn while the popup is open.
 private final class GraphView: NSView {
     struct Series {
@@ -46,6 +55,7 @@ private final class GraphView: NSView {
     var series: [Series] = []
     var maxY: Double = 100
     var now: Double = 0
+    var range = GraphRange.live
     var maxLabel = ""
     var midLabel = ""
     var formatValue: (Double) -> String = { String(format: "%.1f", $0) }
@@ -53,7 +63,7 @@ private final class GraphView: NSView {
     private var hoverX: CGFloat?
     private var trackingArea: NSTrackingArea?
 
-    override var intrinsicContentSize: NSSize { NSSize(width: 304, height: 90) }
+    override var intrinsicContentSize: NSSize { NSSize(width: MetricCardView.innerWidth, height: 90) }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -97,7 +107,7 @@ private final class GraphView: NSView {
         let plot = NSRect(x: 8, y: 16, width: bounds.width - 16, height: bounds.height - 32)
         guard plot.width > 0, plot.height > 0, maxY > 0 else { return }
 
-        // Gridlines (0%, 50%, 100% horizontal; -1m vertical)
+        // Gridlines (0%, 50%, 100% horizontal; half of the range vertical)
         let grid = NSBezierPath()
         for frac in [0.0, 0.5, 1.0] {
             let y = plot.minY + plot.height * frac
@@ -111,15 +121,16 @@ private final class GraphView: NSView {
         grid.lineWidth = 0.5
         grid.stroke()
 
-        // Plot each series, splitting segments on gaps > 30s (e.g. sleep/lock)
-        let window = Metrics.historyWindow
+        // Plot each series, splitting segments on gaps (e.g. sleep/lock)
+        let window = Double(range.rawValue)
+        let maxGap: Double = range == .live ? 30 : 150
         let startT = now - window
         for s in series {
             var segments: [[NSPoint]] = []
             var seg: [NSPoint] = []
             var prevT: Double?
             for p in s.points {
-                if let pt = prevT, p.t - pt > 30 {
+                if let pt = prevT, p.t - pt > maxGap {
                     if !seg.isEmpty { segments.append(seg); seg = [] }
                 }
                 let nx = min(max((p.t - startT) / window, 0), 1)
@@ -162,8 +173,8 @@ private final class GraphView: NSView {
         ]
         drawLabel(maxLabel, at: NSPoint(x: plot.maxX, y: plot.maxY + 2), alignRight: true, attrs: attrs)
         drawLabel(midLabel, at: NSPoint(x: plot.maxX, y: plot.minY + plot.height * 0.5 + 2), alignRight: true, attrs: attrs)
-        drawLabel("-2m", at: NSPoint(x: plot.minX, y: 2), alignRight: false, attrs: attrs)
-        drawLabel("-1m", at: NSPoint(x: midX - 9, y: 2), alignRight: false, attrs: attrs)
+        drawLabel(formatAge(window), at: NSPoint(x: plot.minX, y: 2), alignRight: false, attrs: attrs)
+        drawLabel(formatAge(window / 2), at: NSPoint(x: midX - 9, y: 2), alignRight: false, attrs: attrs)
         drawLabel("now", at: NSPoint(x: plot.maxX, y: 2), alignRight: true, attrs: attrs)
 
         var lx = plot.minX
@@ -201,19 +212,8 @@ private final class GraphView: NSView {
         // Dots & value text for each series at snapped timestamp
         let valFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold)
         let timeFont = NSFont.monospacedSystemFont(ofSize: 9, weight: .regular)
-        let age = max(0, Int((now - snapped.t).rounded()))
-        let ageText: String
-        if age == 0 {
-            ageText = "now"
-        } else if age < 60 {
-            ageText = "-\(age)s"
-        } else {
-            let m = age / 60, s = age % 60
-            ageText = s == 0 ? "-\(m)m" : "-\(m)m\(s)s"
-        }
-
         let tooltip = NSMutableAttributedString(
-            string: "\(ageText) · ",
+            string: "\(formatAge(now - snapped.t)) · ",
             attributes: [.font: timeFont, .foregroundColor: GraphColor.axisText]
         )
         for (i, s) in series.enumerated() {
@@ -310,7 +310,7 @@ private final class ShareBarView: NSView {
         NSRect(x: 28, y: 15, width: max(0, bounds.width - 34), height: max(0, bounds.height - 23))
     }
 
-    override var intrinsicContentSize: NSSize { NSSize(width: 304, height: barHeight) }
+    override var intrinsicContentSize: NSSize { NSSize(width: MetricCardView.innerWidth, height: barHeight) }
 
     override func layout() {
         super.layout()
@@ -406,15 +406,7 @@ private final class ShareBarView: NSView {
             HoverItem(label: s.label, percent: s.percent, color: s.color, isHovered: idx == si)
         }
         let rowIdx = si.flatMap { $0 < col.slices.count ? col.slices[$0].rowIndex : nil }
-        onHover?(HoverInfo(age: formatAge(now - col.uptime), items: items, rowIndex: rowIdx, midX: col.rect.midX))
-    }
-
-    private func formatAge(_ delta: Double) -> String {
-        let age = max(0, Int(delta.rounded()))
-        if age < 5 { return "now" }
-        if age < 60 { return "-\(age)s" }
-        let m = age / 60, s = age % 60
-        return s == 0 ? "-\(m)m" : "-\(m)m\(s)s"
+        onHover?(HoverInfo(age: formatAge(now - col.uptime, nowBelow: 5), items: items, rowIndex: rowIdx, midX: col.rect.midX))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -481,6 +473,7 @@ private final class ShareBarView: NSView {
 /// One Top-10 process row with color dot and faint proportional background bar.
 private final class TopRowView: NSView {
     let name = NSTextField(labelWithString: "")
+    let latest: NSTextField
     let avg: NSTextField
     let p90: NSTextField
     let pct: NSTextField
@@ -489,8 +482,11 @@ private final class TopRowView: NSView {
     private var barColor: NSColor = .clear
     private var dotColor: NSColor = .clear
     private var isHighlighted = false
+    private let processMenu: ProcessMenu
 
-    init(width: CGFloat, avg: NSTextField, p90: NSTextField, pct: NSTextField) {
+    init(width: CGFloat, processMenu: ProcessMenu, latest: NSTextField, avg: NSTextField, p90: NSTextField, pct: NSTextField) {
+        self.processMenu = processMenu
+        self.latest = latest
         self.avg = avg
         self.p90 = p90
         self.pct = pct
@@ -501,7 +497,7 @@ private final class TopRowView: NSView {
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         name.setContentHuggingPriority(.init(1), for: .horizontal)
 
-        let stack = NSStackView(views: [name, avg, p90, pct])
+        let stack = NSStackView(views: [name, latest, avg, p90, pct])
         stack.orientation = .horizontal
         stack.distribution = .fill
         stack.alignment = .centerY
@@ -524,6 +520,7 @@ private final class TopRowView: NSView {
 
     func configure(entry: TopEntry, barColor: NSColor, dotColor: NSColor) {
         name.stringValue = entry.name
+        latest.stringValue = entry.now
         avg.stringValue = entry.avg
         p90.stringValue = entry.p90
         pct.stringValue = String(format: "%.1f%%", entry.percent)
@@ -532,6 +529,11 @@ private final class TopRowView: NSView {
         self.dotColor = dotColor
         needsDisplay = true
     }
+
+    /// The labels never need clicks, so the whole row gets the right-click.
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+
+    override func menu(for event: NSEvent) -> NSMenu? { processMenu.menu(for: name.stringValue) }
 
     func setHighlighted(_ highlighted: Bool) {
         guard isHighlighted != highlighted else { return }
@@ -567,10 +569,14 @@ private final class TopSectionView: NSView {
     private let shades: [NSColor]
     private let rows: [TopRowView]
     private let emptyLabel = NSTextField(labelWithString: "No activity yet")
+    private let nowHeader = NSButton(title: "Now", target: nil, action: #selector(sortChanged(_:)))
+    private let avgHeader = NSButton(title: "Avg", target: nil, action: #selector(sortChanged(_:)))
+    private let onSortChange: () -> Void
 
     var onHover: ((ShareBarView.HoverInfo?, ShareBarView) -> Void)?
 
-    init(title: String?, color: NSColor, width: CGFloat, rowCount: Int, barHeight: CGFloat, pctHeader: String, isRAM: Bool) {
+    init(title: String?, color: NSColor, width: CGFloat, rowCount: Int, barHeight: CGFloat, pctHeader: String, isRAM: Bool, processMenu: ProcessMenu, onSortChange: @escaping () -> Void) {
+        self.onSortChange = onSortChange
         self.shades = GraphColor.shades(from: color, count: rowCount)
 
         func makeCol(_ w: CGFloat, color: NSColor, size: CGFloat = 10) -> NSTextField {
@@ -587,6 +593,8 @@ private final class TopSectionView: NSView {
         rows = (0..<rowCount).map { _ in
             TopRowView(
                 width: width,
+                processMenu: processMenu,
+                latest: makeCol(Self.avgWidth, color: .labelColor),
                 avg: makeCol(Self.avgWidth, color: .secondaryLabelColor),
                 p90: makeCol(Self.p90Width, color: .secondaryLabelColor),
                 pct: makeCol(Self.pctWidth, color: .labelColor)
@@ -603,14 +611,19 @@ private final class TopSectionView: NSView {
         nameCol.textColor = .tertiaryLabelColor
         nameCol.setContentHuggingPriority(.init(1), for: .horizontal)
 
-        let avgCol = makeCol(Self.avgWidth, color: .tertiaryLabelColor, size: 9.5)
-        avgCol.stringValue = "Avg"
+        for (b, tip) in [(nowHeader, "Rank by the latest sample"), (avgHeader, "Rank by the average of the window")] {
+            b.isBordered = false
+            b.alignment = .right
+            b.target = self
+            b.toolTip = tip
+            b.widthAnchor.constraint(equalToConstant: Self.avgWidth).isActive = true
+        }
         let p90Col = makeCol(Self.p90Width, color: .tertiaryLabelColor, size: 9.5)
         p90Col.stringValue = "P90"
         let pctCol = makeCol(Self.pctWidth, color: .tertiaryLabelColor, size: 9.5)
         pctCol.stringValue = pctHeader
 
-        let colHeader = NSStackView(views: [nameCol, avgCol, p90Col, pctCol])
+        let colHeader = NSStackView(views: [nameCol, nowHeader, avgHeader, p90Col, pctCol])
         colHeader.orientation = .horizontal
         colHeader.distribution = .fill
         colHeader.alignment = .centerY
@@ -661,12 +674,23 @@ private final class TopSectionView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    @objc private func sortChanged(_ sender: NSButton) {
+        Settings.topByNow = sender === nowHeader
+        onSortChange()
+    }
+
     func clearHover() {
         shareBar.clearHover()
     }
 
     func update(entries: [TopEntry], history: [ShareTick], windowDuration: Double, sampleInterval: Double, now: Double) {
         emptyLabel.isHidden = !entries.isEmpty
+        for (b, title, active) in [(nowHeader, "Now", Settings.topByNow), (avgHeader, "Avg", !Settings.topByNow)] {
+            b.attributedTitle = NSAttributedString(string: active ? title + " ▾" : title, attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: 9.5, weight: active ? .semibold : .regular),
+                .foregroundColor: active ? NSColor.labelColor : .tertiaryLabelColor,
+            ])
+        }
         shareBar.isHidden = entries.isEmpty || history.isEmpty
         shareBar.now = now
         shareBar.windowDuration = windowDuration
@@ -686,22 +710,25 @@ private final class TopSectionView: NSView {
     }
 }
 
-/// One metric card: title, detail value, optional 2m graph, and optional Top process section(s).
+/// One metric card: title, detail value, optional history graph, and optional Top process section(s).
 private final class MetricCardView: NSView {
-    static let cardWidth: CGFloat = 320
-    private static let innerWidth: CGFloat = 304
+    static let cardWidth: CGFloat = 372
+    static let innerWidth: CGFloat = 356
 
     let metric: Metric
     private let detailLabel = NSTextField(wrappingLabelWithString: "")
     private let graphView = GraphView()
+    private let rangeControl = NSSegmentedControl(labels: GraphRange.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: #selector(rangeChanged(_:)))
+    private let onRangeChange: () -> Void
     private let sections: [TopSectionView]
     private let hoverBadge = NSView()
     private let hoverLabel = NSTextField(labelWithString: "")
     private var hoverBadgeLeading: NSLayoutConstraint?
     private var hoverBadgeCenterY: NSLayoutConstraint?
 
-    init(metric: Metric) {
+    init(metric: Metric, processMenu: ProcessMenu, onRangeChange: @escaping () -> Void, onSortChange: @escaping () -> Void) {
         self.metric = metric
+        self.onRangeChange = onRangeChange
 
         switch metric {
         case .cpu, .load, .ram:
@@ -712,12 +739,14 @@ private final class MetricCardView: NSView {
                 rowCount: 10,
                 barHeight: 92,
                 pctHeader: metric == .ram ? "%RAM" : "Share",
-                isRAM: metric == .ram
+                isRAM: metric == .ram,
+                processMenu: processMenu,
+                onSortChange: onSortChange
             )]
         case .net:
             sections = [
-                TopSectionView(title: "↓ Download", color: GraphColor.netDown, width: Self.innerWidth, rowCount: 5, barHeight: 72, pctHeader: "Share", isRAM: false),
-                TopSectionView(title: "↑ Upload", color: GraphColor.netUp, width: Self.innerWidth, rowCount: 5, barHeight: 72, pctHeader: "Share", isRAM: false),
+                TopSectionView(title: "↓ Download", color: GraphColor.netDown, width: Self.innerWidth, rowCount: 5, barHeight: 72, pctHeader: "Share", isRAM: false, processMenu: processMenu, onSortChange: onSortChange),
+                TopSectionView(title: "↑ Upload", color: GraphColor.netUp, width: Self.innerWidth, rowCount: 5, barHeight: 72, pctHeader: "Share", isRAM: false, processMenu: processMenu, onSortChange: onSortChange),
             ]
         case .swap, .disk:
             sections = []
@@ -743,7 +772,17 @@ private final class MetricCardView: NSView {
         stack.spacing = 5
         stack.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.addArrangedSubview(titleLabel)
+        if metric == .disk {
+            stack.addArrangedSubview(titleLabel)
+        } else {
+            rangeControl.controlSize = .mini
+            rangeControl.target = self
+            let titleRow = NSStackView()
+            titleRow.addView(titleLabel, in: .leading)
+            titleRow.addView(rangeControl, in: .trailing)
+            titleRow.widthAnchor.constraint(equalToConstant: Self.innerWidth).isActive = true
+            stack.addArrangedSubview(titleRow)
+        }
         stack.addArrangedSubview(detailLabel)
 
         if metric != .disk {
@@ -802,6 +841,11 @@ private final class MetricCardView: NSView {
         for sec in sections { sec.clearHover() }
     }
 
+    @objc private func rangeChanged(_ s: NSSegmentedControl) {
+        Settings.graphRange = GraphRange.allCases[s.selectedSegment]
+        onRangeChange()
+    }
+
     private func handleShareHover(info: ShareBarView.HoverInfo?, bar: ShareBarView) {
         guard let info else {
             hoverBadge.isHidden = true
@@ -853,20 +897,27 @@ private final class MetricCardView: NSView {
     }
 
     func update(metrics: Metrics, top: TopProcesses, bits: Bool, now: Double) {
+        if metric == .ram { metrics.sampleSwap() }
         detailLabel.stringValue = metrics.text(metric, detail: true, bits: bits)
 
         if metric != .disk {
-            let cutoff = now - Metrics.historyWindow
-            graphView.now = now
+            let range = Settings.graphRange
+            rangeControl.selectedSegment = GraphRange.allCases.firstIndex(of: range)!
+            graphView.range = range
+            func points(_ history: MetricHistory) -> [(t: Double, v: Double)] {
+                let (points, right) = history.points(range: range)
+                graphView.now = right
+                return points
+            }
             switch metric {
             case .cpu:
-                graphView.series = [.init(points: metrics.cpuHistory.points(since: cutoff), color: GraphColor.cpu, label: nil)]
+                graphView.series = [.init(points: points(metrics.cpuHistory), color: GraphColor.cpu, label: nil)]
                 graphView.maxY = 100
                 graphView.maxLabel = "100%"
                 graphView.midLabel = "50%"
                 graphView.formatValue = { String(format: "%.1f%%", $0) }
             case .load:
-                let pts = metrics.loadHistory.points(since: cutoff)
+                let pts = points(metrics.loadHistory)
                 let peak = pts.map(\.v).max() ?? 0
                 let cap = max(1.0, ceil(peak * 1.15 * 2) / 2)
                 graphView.series = [.init(points: pts, color: GraphColor.load, label: nil)]
@@ -876,13 +927,13 @@ private final class MetricCardView: NSView {
                 graphView.formatValue = { String(format: "%.2f", $0) }
             case .ram:
                 let cap = Double(metrics.ramTotal)
-                graphView.series = [.init(points: metrics.ramHistory.points(since: cutoff), color: GraphColor.ram, label: nil)]
+                graphView.series = [.init(points: points(metrics.ramHistory), color: GraphColor.ram, label: nil)]
                 graphView.maxY = cap
                 graphView.maxLabel = human(cap)
                 graphView.midLabel = human(cap / 2)
                 graphView.formatValue = { human($0) }
             case .swap:
-                let pts = metrics.swapHistory.points(since: cutoff)
+                let pts = points(metrics.swapHistory)
                 let peak = pts.map(\.v).max() ?? 0
                 let cap = max(Double(metrics.swapTotal), peak, 1024 * 1024)
                 graphView.series = [.init(points: pts, color: GraphColor.swap, label: nil)]
@@ -892,8 +943,8 @@ private final class MetricCardView: NSView {
                 graphView.formatValue = { human($0) }
             case .net:
                 let k = bits ? 8.0 : 1.0
-                let downPts = metrics.downHistory.points(since: cutoff)
-                let upPts = metrics.upHistory.points(since: cutoff)
+                let downPts = points(metrics.downHistory)
+                let upPts = points(metrics.upHistory)
                 let peak = max(downPts.map(\.v).max() ?? 0, upPts.map(\.v).max() ?? 0)
                 let cap = max(peak * 1.15, 1000)
                 graphView.series = [
@@ -942,6 +993,8 @@ final class PopupController: NSObject, NSPopoverDelegate {
     private let docView = FlippedView()
     private let gridStack = NSStackView()
     private let cards: [Metric: MetricCardView]
+    private let battery = Battery()
+    private let batteryLabel = NSTextField(wrappingLabelWithString: "")
 
     private let onSettings: () -> Void
     private let onRefreshTop: () -> Void
@@ -953,12 +1006,16 @@ final class PopupController: NSObject, NSPopoverDelegate {
 
     var isOpen: Bool { popover.isShown }
 
-    init(onSettings: @escaping () -> Void, onRefreshTop: @escaping () -> Void) {
+    init(onSettings: @escaping () -> Void, onRefreshTop: @escaping () -> Void, onViewChange: @escaping () -> Void, onSortChange: @escaping () -> Void) {
         self.onSettings = onSettings
         self.onRefreshTop = onRefreshTop
 
+        let popover = popover
+        let processMenu = ProcessMenu(willShowAlert: { popover.performClose(nil) })
         var map: [Metric: MetricCardView] = [:]
-        for m in Metric.allCases { map[m] = MetricCardView(metric: m) }
+        for m in Metric.allCases {
+            map[m] = MetricCardView(metric: m, processMenu: processMenu, onRangeChange: onViewChange, onSortChange: onSortChange)
+        }
         cards = map
 
         let img = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh top 10")!
@@ -1018,6 +1075,10 @@ final class PopupController: NSObject, NSPopoverDelegate {
         rootStack.edgeInsets = NSEdgeInsets(top: 10, left: Self.padding, bottom: 10, right: Self.padding)
         rootStack.addArrangedSubview(headerStack)
         rootStack.addArrangedSubview(scrollView)
+
+        batteryLabel.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        batteryLabel.textColor = .secondaryLabelColor
+        rootStack.addArrangedSubview(batteryLabel)
 
         let vc = NSViewController()
         vc.view = rootStack
@@ -1090,11 +1151,15 @@ final class PopupController: NSObject, NSPopoverDelegate {
             cards[m]?.update(metrics: metrics, top: top, bits: bits, now: now)
         }
 
+        let batteryText = battery.text()
+        batteryLabel.stringValue = batteryText.map { "Battery \($0)" } ?? ""
+        batteryLabel.isHidden = batteryText == nil
+
         gridStack.layoutSubtreeIfNeeded()
         let gridSize = gridStack.fittingSize
         docView.frame = NSRect(origin: .zero, size: NSSize(width: gridW, height: gridSize.height))
 
-        let screenH = (NSScreen.main?.visibleFrame.height ?? 800) - 96
+        let screenH = (NSScreen.main?.visibleFrame.height ?? 800) - 136
         let visibleH = min(gridSize.height, max(240, screenH))
         headerWidth.constant = gridW
         scrollWidth.constant = gridW

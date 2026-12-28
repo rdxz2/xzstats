@@ -9,6 +9,8 @@ final class StatusController: NSObject {
     private var items: [Metric: NSStatusItem] = [:]
     private var popup: PopupController!
     private var timer: DispatchSourceTimer?
+    private var pressureSource: DispatchSourceMemoryPressure!
+    private var sparklineSignatures: [Metric: [Int16]] = [:]
     private var pauseReasons = Set<String>()
     private var settingsWindow: SettingsWindowController?
 
@@ -23,8 +25,29 @@ final class StatusController: NSObject {
     func start() {
         popup = PopupController(
             onSettings: { [weak self] in self?.openSettings() },
-            onRefreshTop: { [weak self] in self?.refreshTop() }
+            onRefreshTop: { [weak self] in self?.refreshTop() },
+            onViewChange: { [weak self] in self?.updatePopupIfOpen() },
+            onSortChange: { [weak self] in
+                self?.top.rerank()
+                self?.updatePopupIfOpen()
+            }
         )
+
+        // The kernel sends an event only when the level changes, so there is nothing to poll.
+        var level: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        let r = sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0)
+        precondition(r == 0, "sysctl kern.memorystatus_vm_pressure_level failed")
+        metrics.pressure = .init(rawValue: UInt(level)) // same values as the event: 1 normal, 2 warning, 4 critical
+        pressureSource = DispatchSource.makeMemoryPressureSource(eventMask: .all, queue: .main)
+        pressureSource.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.metrics.pressure = self.pressureSource.data
+            self.items[.ram]?.button?.title = "" // force a redraw in the new color
+            self.updateBar()
+            self.updatePopupIfOpen()
+        }
+        pressureSource.resume()
 
         // Pause sampling whenever nobody can see the bar: sleep, display off, locked screen.
         let ws = NSWorkspace.shared.notificationCenter
@@ -55,6 +78,7 @@ final class StatusController: NSObject {
         for (m, existing) in items where !shownSet.contains(m) {
             NSStatusBar.system.removeStatusItem(existing)
             items.removeValue(forKey: m)
+            sparklineSignatures[m] = nil
         }
         // Insert in reverse order so new items appear left-to-right in Metric.allCases order.
         for m in shown.reversed() where items[m] == nil {
@@ -99,6 +123,7 @@ final class StatusController: NSObject {
             } else {
                 item.length = textWidth + 4
                 item.button?.image = nil
+                sparklineSignatures[m] = nil
             }
         }
     }
@@ -136,9 +161,21 @@ final class StatusController: NSObject {
         for m in shown {
             guard let btn = items[m]?.button else { continue }
             let text = m.label + metrics.text(m, detail: false, bits: bits)
-            if btn.title != text { btn.title = text } // skip redraw when unchanged
-            if menuBarGraphs && m != .disk {
-                btn.image = Sparkline.image(for: m, metrics: metrics, now: now, size: Self.sparklineSize)
+            if btn.title != text { // skip redraw when unchanged
+                if m == .ram && metrics.pressure != .normal {
+                    // orange, not yellow: yellow is unreadable on a light menu bar
+                    let color = metrics.pressure == .critical ? NSColor.systemRed : .systemOrange
+                    btn.attributedTitle = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+                } else {
+                    btn.title = text
+                }
+            }
+            if menuBarGraphs, let (series, maxY) = Sparkline.data(for: m, metrics: metrics, now: now) {
+                let signature = Sparkline.signature(series: series, maxY: maxY, now: now, size: Self.sparklineSize)
+                if !Sparkline.looksSame(sparklineSignatures[m] ?? [], signature) {
+                    sparklineSignatures[m] = signature
+                    btn.image = Sparkline.image(series: series, maxY: maxY, now: now, size: Self.sparklineSize)
+                }
             }
         }
     }

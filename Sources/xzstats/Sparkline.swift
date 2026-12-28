@@ -7,8 +7,12 @@ struct SparklineSeries {
 
 /// 2-minute sparkline data and drawing for menu bar items.
 enum Sparkline {
+    /// A longer pause between samples (sleep, lock) is drawn as a gap.
+    private static let maxGap: Double = 30
+
     static func data(for metric: Metric, metrics: Metrics, now: Double) -> (series: [SparklineSeries], maxY: Double)? {
-        let cutoff = now - Metrics.historyWindow
+        // 10s extra, so the line runs past the left edge instead of ending at a different spot on every tick
+        let cutoff = now - Metrics.historyWindow - 10
         switch metric {
         case .cpu:
             return ([.init(points: metrics.cpuHistory.points(since: cutoff), color: GraphColor.cpu)], 100)
@@ -23,8 +27,10 @@ enum Sparkline {
             let peak = pts.map(\.v).max() ?? 0
             return ([.init(points: pts, color: GraphColor.swap)], max(Double(metrics.swapTotal), peak, 1024 * 1024))
         case .net:
-            let downPts = metrics.downHistory.points(since: cutoff)
-            let upPts = metrics.upHistory.points(since: cutoff)
+            // Same rule as the bar text: background noise below 1 KB/s counts as 0.
+            let clamp = { (p: (t: Double, v: Double)) in (t: p.t, v: p.v < 1000 ? 0 : p.v) }
+            let downPts = metrics.downHistory.points(since: cutoff).map(clamp)
+            let upPts = metrics.upHistory.points(since: cutoff).map(clamp)
             let peak = max(downPts.map(\.v).max() ?? 0, upPts.map(\.v).max() ?? 0)
             let series: [SparklineSeries] = [
                 .init(points: downPts, color: GraphColor.netDown),
@@ -36,6 +42,37 @@ enum Sparkline {
         }
     }
 
+    /// Line height per Retina pixel column, in pixels (-1 = no data). Compared with `looksSame`
+    /// to skip redraws, which are the most expensive part of a tick.
+    static func signature(series: [SparklineSeries], maxY: Double, now: Double, size: NSSize) -> [Int16] {
+        let cols = Int(size.width * 2)
+        let startT = now - Metrics.historyWindow
+        var out: [Int16] = []
+        out.reserveCapacity(cols * series.count)
+        for s in series {
+            var i = 0
+            for c in 0..<cols {
+                let t = startT + (Double(c) + 0.5) / Double(cols) * Metrics.historyWindow
+                while i < s.points.count && s.points[i].t < t { i += 1 }
+                // After the newest sample the line is held, so a late tick does not count as a change.
+                guard i > 0, i == s.points.count || s.points[i].t - s.points[i - 1].t <= maxGap else {
+                    out.append(-1)
+                    continue
+                }
+                let a = s.points[i - 1]
+                let b = i < s.points.count ? s.points[i] : a
+                let v = b.t > a.t ? a.v + (b.v - a.v) * (t - a.t) / (b.t - a.t) : a.v
+                out.append(Int16((min(max(v / maxY, 0), 1) * Double(size.height) * 2).rounded()))
+            }
+        }
+        return out
+    }
+
+    /// One pixel of difference is allowed: a steady value on a rounding boundary would otherwise flip on every tick.
+    static func looksSame(_ a: [Int16], _ b: [Int16]) -> Bool {
+        a.count == b.count && zip(a, b).allSatisfy { ($0 < 0) == ($1 < 0) && abs($0 - $1) <= 1 }
+    }
+
     static func draw(series: [SparklineSeries], maxY: Double, now: Double, in plot: NSRect, lineWidth: CGFloat = 1.25) {
         guard plot.width > 0, plot.height > 0, maxY > 0 else { return }
         let window = Metrics.historyWindow
@@ -45,11 +82,11 @@ enum Sparkline {
             var seg: [NSPoint] = []
             var prevT: Double?
             for p in s.points {
-                if let pt = prevT, p.t - pt > 30, !seg.isEmpty {
+                if let pt = prevT, p.t - pt > maxGap, !seg.isEmpty {
                     segments.append(seg)
                     seg = []
                 }
-                let nx = min(max((p.t - startT) / window, 0), 1)
+                let nx = min((p.t - startT) / window, 1) // points left of the plot are clipped by the caller
                 let ny = min(max(p.v / maxY, 0), 1)
                 seg.append(NSPoint(x: plot.minX + nx * plot.width, y: plot.minY + ny * plot.height))
                 prevT = p.t
@@ -82,8 +119,7 @@ enum Sparkline {
         }
     }
 
-    static func image(for metric: Metric, metrics: Metrics, now: Double, size: NSSize) -> NSImage? {
-        guard let (series, maxY) = data(for: metric, metrics: metrics, now: now) else { return nil }
+    static func image(series: [SparklineSeries], maxY: Double, now: Double, size: NSSize) -> NSImage {
         let img = NSImage(size: size, flipped: false) { rect in
             let bg = NSBezierPath(roundedRect: rect.insetBy(dx: 0.25, dy: 0.25), xRadius: 3, yRadius: 3)
             NSGraphicsContext.saveGraphicsState()

@@ -29,6 +29,19 @@ extension Metric {
     }
 }
 
+/// Time range of the popup graph. `live` = every sample, the longer ones use one average per minute.
+enum GraphRange: Int, CaseIterable {
+    case live = 120, hour = 3600, day = 86400
+
+    var title: String {
+        switch self {
+        case .live: return "2m"
+        case .hour: return "1h"
+        case .day: return "24h"
+        }
+    }
+}
+
 enum Settings {
     static let intervals = [1, 2, 3, 5]
     static let topIntervals = [10, 30, 60, 300, 600, 1800]
@@ -40,6 +53,8 @@ enum Settings {
             "topInterval": 1800,
             "netBits": false,
             "menuBarGraphs": true,
+            "graphRange": GraphRange.live.rawValue,
+            "topByNow": false,
         ]
         for m in Metric.allCases {
             defaults["show_" + m.rawValue] = true
@@ -65,6 +80,17 @@ enum Settings {
     static var menuBarGraphs: Bool {
         get { d.bool(forKey: "menuBarGraphs") }
         set { d.set(newValue, forKey: "menuBarGraphs") }
+    }
+
+    static var graphRange: GraphRange {
+        get { GraphRange(rawValue: d.integer(forKey: "graphRange")) ?? .live }
+        set { d.set(newValue.rawValue, forKey: "graphRange") }
+    }
+
+    /// Rank the top tables by the latest sample instead of the window average.
+    static var topByNow: Bool {
+        get { d.bool(forKey: "topByNow") }
+        set { d.set(newValue, forKey: "topByNow") }
     }
 
     static func shown(_ m: Metric) -> Bool { d.bool(forKey: "show_" + m.rawValue) }

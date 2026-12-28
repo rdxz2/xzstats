@@ -13,7 +13,9 @@ Needs macOS 14+ and Xcode command line tools. No developer account needed (ad-ho
 ./build.sh --install   # build, copy to /Applications, launch
 ```
 
-Open the menu bar item for details and **Settings…** (interval, visible metrics, graphs, network unit, launch at login).
+Click a menu bar item for its graph (2m / 1h / 24h), top processes and battery details. Click **Now** or **Avg** to change the ranking. Right-click a process to quit it or show it in Finder. The RAM value turns orange or red when macOS reports memory pressure. Graph history is lost when the app restarts.
+
+The popup also has **Settings…** (interval, visible metrics, graphs, network unit, launch at login).
 
 **Parked: Now Playing.** `NowPlaying.swift` is kept but not wired in. When it comes back, foobar2000 (and any player besides Spotify and Apple Music) needs `media-control`: `brew install media-control`. Spotify and Apple Music then work through Automation permission.
 
