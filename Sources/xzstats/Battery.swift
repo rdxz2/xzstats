@@ -2,23 +2,42 @@ import Foundation
 import IOKit
 import IOKit.ps
 
-/// Battery details for the popup. Read only while a popup is open, never from the background timer.
+/// Reads the internal battery. Called once a minute while the battery item is on, and while a popup is open.
 final class Battery {
+    struct Reading {
+        let percent: Int
+        let pluggedIn: Bool
+        let state: String
+        let watts: Double?
+        let cycles: Int?
+        /// Running total of the power draw in mW and the number of readings in it.
+        let loadTotal: (sum: Int, count: Int)?
+    }
+
+    /// nil on a Mac without a battery.
+    private(set) var reading: Reading?
+    /// Average power between the last two `sample()` calls. A single reading is often a short spike.
+    private(set) var averageWatts: Double?
+    private var previousTotal: (sum: Int, count: Int)?
+
     /// Maximum capacity as macOS reports it. The raw registry values do not match System Settings.
     private var health: String?
     private var healthRequested = false
 
-    /// Two lines of text, or nil on a Mac without a battery. (~2ms: one powerd IPC call + one registry read)
-    func text() -> String? {
+    /// ~2ms: one powerd IPC call + one registry read.
+    func refresh() {
         let info = IOPSCopyPowerSourcesInfo().takeRetainedValue()
         let list = IOPSCopyPowerSourcesList(info).takeRetainedValue() as [CFTypeRef]
         let sources = list.compactMap { IOPSGetPowerSourceDescription(info, $0)?.takeUnretainedValue() as? [String: Any] }
         guard let ps = sources.first(where: { $0[kIOPSTypeKey] as? String == kIOPSInternalBatteryType }),
-              let percent = ps[kIOPSCurrentCapacityKey] as? Int else { return nil }
-        loadHealth()
+              let percent = ps[kIOPSCurrentCapacityKey] as? Int else {
+            reading = nil
+            return
+        }
 
+        let pluggedIn = ps[kIOPSPowerSourceStateKey] as? String != kIOPSBatteryPowerValue
         let state: String
-        if ps[kIOPSPowerSourceStateKey] as? String == kIOPSBatteryPowerValue {
+        if !pluggedIn {
             state = Self.duration(ps[kIOPSTimeToEmptyKey] as? Int, suffix: "left") ?? "on battery"
         } else if ps[kIOPSIsChargingKey] as? Bool == true {
             state = Self.duration(ps[kIOPSTimeToFullChargeKey] as? Int, suffix: "to full") ?? "charging"
@@ -26,18 +45,45 @@ final class Battery {
             state = "plugged in, not charging"
         }
 
-        var details: [String] = []
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
         defer { IOObjectRelease(service) }
         func property(_ key: String) -> Any? {
             IORegistryEntryCreateCFProperty(service, key as CFString, nil, 0)?.takeRetainedValue()
         }
-        if let milliwatts = (property("PowerTelemetryData") as? [String: Any])?["SystemLoad"] as? Int, milliwatts > 0 {
-            details.append(String(format: "%.1f W", Double(milliwatts) / 1000))
+        let telemetry = property("PowerTelemetryData") as? [String: Any]
+        var loadTotal: (sum: Int, count: Int)?
+        if let sum = telemetry?["AccumulatedSystemLoad"] as? Int, let count = telemetry?["SystemLoadAccumulatorCount"] as? Int {
+            loadTotal = (sum, count)
         }
+        reading = Reading(percent: percent, pluggedIn: pluggedIn, state: state,
+                          watts: (telemetry?["SystemLoad"] as? Int).map { Double($0) / 1000 },
+                          cycles: property("CycleCount") as? Int, loadTotal: loadTotal)
+    }
+
+    /// Refresh and update the average. macOS renews the totals about once a minute.
+    func sample() {
+        refresh()
+        guard let total = reading?.loadTotal else { return }
+        if let p = previousTotal, total.count > p.count {
+            averageWatts = Double(total.sum - p.sum) / Double(total.count - p.count) / 1000
+        }
+        previousTotal = total
+    }
+
+    func resetAverage() {
+        averageWatts = nil
+        previousTotal = nil
+    }
+
+    /// Two lines of text, or nil on a Mac without a battery.
+    func text() -> String? {
+        guard let r = reading else { return nil }
+        loadHealth()
+        var details: [String] = []
+        if let watts = averageWatts ?? r.watts, watts > 0 { details.append(String(format: "%.1f W", watts)) }
         if let health { details.append("health \(health)") }
-        if let cycles = property("CycleCount") as? Int { details.append("\(cycles) cycles") }
-        return "\(percent)% · \(state)\n" + details.joined(separator: " · ")
+        if let cycles = r.cycles { details.append("\(cycles) cycles") }
+        return "\(r.percent)% · \(r.state)\n" + details.joined(separator: " · ")
     }
 
     private func loadHealth() {

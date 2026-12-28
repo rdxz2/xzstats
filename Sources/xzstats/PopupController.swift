@@ -12,6 +12,8 @@ enum GraphColor {
     static let swap = NSColor(srgbRed: 1.0, green: 0.65, blue: 0.10, alpha: 1)
     static let netDown = NSColor(srgbRed: 0.22, green: 0.76, blue: 1.0, alpha: 1)
     static let netUp = NSColor(srgbRed: 1.0, green: 0.34, blue: 0.24, alpha: 1)
+    static let battery = NSColor(white: 0.88, alpha: 1)
+    static let power = NSColor(srgbRed: 1.0, green: 0.80, blue: 0.20, alpha: 1)
     static let otherSegment = NSColor(white: 0.48, alpha: 1)
 
     static func accent(for metric: Metric) -> NSColor {
@@ -20,7 +22,14 @@ enum GraphColor {
         case .load: return load
         case .ram: return ram
         case .swap, .disk: return swap
+        case .battery: return battery
         }
+    }
+
+    /// Green while plugged in, orange at 20% or less, else neutral.
+    static func battery(_ reading: Battery.Reading?) -> NSColor {
+        guard let reading else { return battery }
+        return reading.pluggedIn ? ram : reading.percent <= 20 ? swap : battery
     }
 
     /// Opaque monochromatic shades, one per table row, derived from a base color (rank 0 = brightest).
@@ -56,6 +65,8 @@ private final class GraphView: NSView {
     var maxY: Double = 100
     var now: Double = 0
     var range = GraphRange.live
+    /// Time spans with a green background (plugged in).
+    var shaded: [(from: Double, to: Double)] = []
     var maxLabel = ""
     var midLabel = ""
     var formatValue: (Double) -> String = { String(format: "%.1f", $0) }
@@ -107,6 +118,15 @@ private final class GraphView: NSView {
         let plot = NSRect(x: 8, y: 16, width: bounds.width - 16, height: bounds.height - 32)
         guard plot.width > 0, plot.height > 0, maxY > 0 else { return }
 
+        let window = Double(range.rawValue)
+        let startT = now - window
+        GraphColor.ram.withAlphaComponent(0.28).setFill()
+        for span in shaded {
+            let x0 = plot.minX + max((span.from - startT) / window, 0) * plot.width
+            let x1 = plot.minX + min((span.to - startT) / window, 1) * plot.width
+            NSRect(x: x0, y: plot.minY, width: x1 - x0, height: plot.height).fill()
+        }
+
         // Gridlines (0%, 50%, 100% horizontal; half of the range vertical)
         let grid = NSBezierPath()
         for frac in [0.0, 0.5, 1.0] {
@@ -122,15 +142,12 @@ private final class GraphView: NSView {
         grid.stroke()
 
         // Plot each series, splitting segments on gaps (e.g. sleep/lock)
-        let window = Double(range.rawValue)
-        let maxGap: Double = range == .live ? 30 : 150
-        let startT = now - window
         for s in series {
             var segments: [[NSPoint]] = []
             var seg: [NSPoint] = []
             var prevT: Double?
             for p in s.points {
-                if let pt = prevT, p.t - pt > maxGap {
+                if let pt = prevT, p.t - pt > range.maxGap {
                     if !seg.isEmpty { segments.append(seg); seg = [] }
                 }
                 let nx = min(max((p.t - startT) / window, 0), 1)
@@ -718,7 +735,9 @@ private final class MetricCardView: NSView {
     let metric: Metric
     private let detailLabel = NSTextField(wrappingLabelWithString: "")
     private let graphView = GraphView()
-    private let rangeControl = NSSegmentedControl(labels: GraphRange.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: #selector(rangeChanged(_:)))
+    private let powerGraph = GraphView() // battery only
+    private let ranges: [GraphRange]
+    private let rangeControl: NSSegmentedControl
     private let onRangeChange: () -> Void
     private let sections: [TopSectionView]
     private let hoverBadge = NSView()
@@ -729,6 +748,8 @@ private final class MetricCardView: NSView {
     init(metric: Metric, processMenu: ProcessMenu, onRangeChange: @escaping () -> Void, onSortChange: @escaping () -> Void) {
         self.metric = metric
         self.onRangeChange = onRangeChange
+        ranges = metric == .battery ? [.hour, .day] : GraphRange.allCases
+        rangeControl = NSSegmentedControl(labels: ranges.map(\.title), trackingMode: .selectOne, target: nil, action: #selector(rangeChanged(_:)))
 
         switch metric {
         case .cpu, .load, .ram:
@@ -748,7 +769,7 @@ private final class MetricCardView: NSView {
                 TopSectionView(title: "↓ Download", color: GraphColor.netDown, width: Self.innerWidth, rowCount: 5, barHeight: 72, pctHeader: "Share", isRAM: false, processMenu: processMenu, onSortChange: onSortChange),
                 TopSectionView(title: "↑ Upload", color: GraphColor.netUp, width: Self.innerWidth, rowCount: 5, barHeight: 72, pctHeader: "Share", isRAM: false, processMenu: processMenu, onSortChange: onSortChange),
             ]
-        case .swap, .disk:
+        case .swap, .disk, .battery:
             sections = []
         }
 
@@ -783,10 +804,10 @@ private final class MetricCardView: NSView {
             titleRow.widthAnchor.constraint(equalToConstant: Self.innerWidth).isActive = true
             stack.addArrangedSubview(titleRow)
         }
-        stack.addArrangedSubview(detailLabel)
-
-        if metric != .disk {
-            stack.addArrangedSubview(graphView)
+        switch metric {
+        case .disk: stack.addArrangedSubview(detailLabel)
+        case .battery: for v in [graphView, powerGraph, detailLabel] { stack.addArrangedSubview(v) }
+        default: for v in [detailLabel, graphView] { stack.addArrangedSubview(v) }
         }
 
         for (i, sec) in sections.enumerated() {
@@ -838,11 +859,16 @@ private final class MetricCardView: NSView {
 
     func clearHover() {
         graphView.clearHover()
+        powerGraph.clearHover()
         for sec in sections { sec.clearHover() }
     }
 
     @objc private func rangeChanged(_ s: NSSegmentedControl) {
-        Settings.graphRange = GraphRange.allCases[s.selectedSegment]
+        if metric == .battery {
+            Settings.batteryRange = ranges[s.selectedSegment]
+        } else {
+            Settings.graphRange = ranges[s.selectedSegment]
+        }
         onRangeChange()
     }
 
@@ -901,8 +927,8 @@ private final class MetricCardView: NSView {
         detailLabel.stringValue = metrics.text(metric, detail: true, bits: bits)
 
         if metric != .disk {
-            let range = Settings.graphRange
-            rangeControl.selectedSegment = GraphRange.allCases.firstIndex(of: range)!
+            let range = metric == .battery ? Settings.batteryRange : Settings.graphRange
+            rangeControl.selectedSegment = ranges.firstIndex(of: range)!
             graphView.range = range
             func points(_ history: MetricHistory) -> [(t: Double, v: Double)] {
                 let (points, right) = history.points(range: range)
@@ -955,6 +981,31 @@ private final class MetricCardView: NSView {
                 graphView.maxLabel = human(cap * k, base: 1000, bits: bits) + "/s"
                 graphView.midLabel = human(cap * k / 2, base: 1000, bits: bits) + "/s"
                 graphView.formatValue = { human($0 * k, base: 1000, bits: bits) + "/s" }
+            case .battery:
+                graphView.series = [.init(points: points(metrics.chargeHistory), color: GraphColor.battery, label: "Charge")]
+                graphView.maxY = 100
+                graphView.maxLabel = "100%"
+                graphView.midLabel = "50%"
+                graphView.formatValue = { String(format: "%.0f%%", $0) }
+
+                let plugged = points(metrics.pluggedHistory)
+                graphView.shaded = plugged.indices.filter { plugged[$0].v > 0 }.map { i in
+                    // up to the next point, or one minute at a gap and at the newest point
+                    let next = i + 1 < plugged.count ? plugged[i + 1].t : .infinity
+                    return (plugged[i].t, next - plugged[i].t <= range.maxGap ? next : plugged[i].t + 60)
+                }
+
+                let power = points(metrics.powerHistory)
+                let cap = max(10, ceil((power.map(\.v).max() ?? 0) * 1.15 / 10) * 10)
+                powerGraph.range = range
+                powerGraph.now = graphView.now
+                powerGraph.shaded = graphView.shaded
+                powerGraph.series = [.init(points: power, color: GraphColor.power, label: "Power use")]
+                powerGraph.maxY = cap
+                powerGraph.maxLabel = String(format: "%.0f W", cap)
+                powerGraph.midLabel = String(format: "%.0f W", cap / 2)
+                powerGraph.formatValue = { String(format: "%.1f W", $0) }
+                powerGraph.needsDisplay = true
             case .disk:
                 break
             }
@@ -993,7 +1044,6 @@ final class PopupController: NSObject, NSPopoverDelegate {
     private let docView = FlippedView()
     private let gridStack = NSStackView()
     private let cards: [Metric: MetricCardView]
-    private let battery = Battery()
     private let batteryLabel = NSTextField(wrappingLabelWithString: "")
 
     private let onSettings: () -> Void
@@ -1146,12 +1196,14 @@ final class PopupController: NSObject, NSPopoverDelegate {
             subtitleLabel.stringValue = ""
         }
 
+        metrics.battery.refresh()
         let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
         for m in shown {
             cards[m]?.update(metrics: metrics, top: top, bits: bits, now: now)
         }
 
-        let batteryText = battery.text()
+        // The battery item has its own popup with these lines.
+        let batteryText = Settings.shown(.battery) ? nil : metrics.battery.text()
         batteryLabel.stringValue = batteryText.map { "Battery \($0)" } ?? ""
         batteryLabel.isHidden = batteryText == nil
 

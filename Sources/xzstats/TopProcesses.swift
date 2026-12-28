@@ -82,7 +82,7 @@ final class TopProcesses {
         case .load: return load
         case .ram: return ram
         case .net: return netDown
-        case .swap, .disk: return []
+        case .swap, .disk, .battery: return []
         }
     }
 
@@ -92,7 +92,7 @@ final class TopProcesses {
         case .load: return loadHistory
         case .ram: return ramHistory
         case .net: return netDownHistory
-        case .swap, .disk: return []
+        case .swap, .disk, .battery: return []
         }
     }
 

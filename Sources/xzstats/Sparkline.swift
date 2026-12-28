@@ -5,27 +5,31 @@ struct SparklineSeries {
     let color: NSColor
 }
 
-/// 2-minute sparkline data and drawing for menu bar items.
-enum Sparkline {
+/// Sparkline data and drawing for menu bar items: 24 hours for the battery, 2 minutes for the rest.
+struct Sparkline {
+    let series: [SparklineSeries]
+    let maxY: Double
+    let now: Double
+    var window = Metrics.historyWindow
     /// A longer pause between samples (sleep, lock) is drawn as a gap.
-    private static let maxGap: Double = 30
+    var maxGap: Double = 30
 
-    static func data(for metric: Metric, metrics: Metrics, now: Double) -> (series: [SparklineSeries], maxY: Double)? {
+    static func data(for metric: Metric, metrics: Metrics, now: Double) -> Sparkline? {
         // 10s extra, so the line runs past the left edge instead of ending at a different spot on every tick
         let cutoff = now - Metrics.historyWindow - 10
         switch metric {
         case .cpu:
-            return ([.init(points: metrics.cpuHistory.points(since: cutoff), color: GraphColor.cpu)], 100)
+            return .init(series: [.init(points: metrics.cpuHistory.points(since: cutoff), color: GraphColor.cpu)], maxY: 100, now: now)
         case .load:
             let pts = metrics.loadHistory.points(since: cutoff)
             let peak = pts.map(\.v).max() ?? 0
-            return ([.init(points: pts, color: GraphColor.load)], max(1.0, ceil(peak * 1.15 * 2) / 2))
+            return .init(series: [.init(points: pts, color: GraphColor.load)], maxY: max(1.0, ceil(peak * 1.15 * 2) / 2), now: now)
         case .ram:
-            return ([.init(points: metrics.ramHistory.points(since: cutoff), color: GraphColor.ram)], Double(metrics.ramTotal))
+            return .init(series: [.init(points: metrics.ramHistory.points(since: cutoff), color: GraphColor.ram)], maxY: Double(metrics.ramTotal), now: now)
         case .swap:
             let pts = metrics.swapHistory.points(since: cutoff)
             let peak = pts.map(\.v).max() ?? 0
-            return ([.init(points: pts, color: GraphColor.swap)], max(Double(metrics.swapTotal), peak, 1024 * 1024))
+            return .init(series: [.init(points: pts, color: GraphColor.swap)], maxY: max(Double(metrics.swapTotal), peak, 1024 * 1024), now: now)
         case .net:
             // Same rule as the bar text: background noise below 1 KB/s counts as 0.
             let clamp = { (p: (t: Double, v: Double)) in (t: p.t, v: p.v < 1000 ? 0 : p.v) }
@@ -36,7 +40,11 @@ enum Sparkline {
                 .init(points: downPts, color: GraphColor.netDown),
                 .init(points: upPts, color: GraphColor.netUp),
             ]
-            return (series, max(peak * 1.15, 1000))
+            return .init(series: series, maxY: max(peak * 1.15, 1000), now: now)
+        case .battery:
+            let (points, now) = metrics.chargeHistory.points(range: .day)
+            return .init(series: [.init(points: points, color: GraphColor.battery(metrics.battery.reading))], maxY: 100,
+                         now: now, window: Double(GraphRange.day.rawValue), maxGap: GraphRange.day.maxGap)
         case .disk:
             return nil
         }
@@ -44,15 +52,15 @@ enum Sparkline {
 
     /// Line height per Retina pixel column, in pixels (-1 = no data). Compared with `looksSame`
     /// to skip redraws, which are the most expensive part of a tick.
-    static func signature(series: [SparklineSeries], maxY: Double, now: Double, size: NSSize) -> [Int16] {
+    func signature(size: NSSize) -> [Int16] {
         let cols = Int(size.width * 2)
-        let startT = now - Metrics.historyWindow
+        let startT = now - window
         var out: [Int16] = []
         out.reserveCapacity(cols * series.count)
         for s in series {
             var i = 0
             for c in 0..<cols {
-                let t = startT + (Double(c) + 0.5) / Double(cols) * Metrics.historyWindow
+                let t = startT + (Double(c) + 0.5) / Double(cols) * window
                 while i < s.points.count && s.points[i].t < t { i += 1 }
                 // After the newest sample the line is held, so a late tick does not count as a change.
                 guard i > 0, i == s.points.count || s.points[i].t - s.points[i - 1].t <= maxGap else {
@@ -73,9 +81,8 @@ enum Sparkline {
         a.count == b.count && zip(a, b).allSatisfy { ($0 < 0) == ($1 < 0) && abs($0 - $1) <= 1 }
     }
 
-    static func draw(series: [SparklineSeries], maxY: Double, now: Double, in plot: NSRect, lineWidth: CGFloat = 1.25) {
+    private func draw(in plot: NSRect, lineWidth: CGFloat = 1.25) {
         guard plot.width > 0, plot.height > 0, maxY > 0 else { return }
-        let window = Metrics.historyWindow
         let startT = now - window
         for s in series {
             var segments: [[NSPoint]] = []
@@ -119,14 +126,14 @@ enum Sparkline {
         }
     }
 
-    static func image(series: [SparklineSeries], maxY: Double, now: Double, size: NSSize) -> NSImage {
+    func image(size: NSSize) -> NSImage {
         let img = NSImage(size: size, flipped: false) { rect in
             let bg = NSBezierPath(roundedRect: rect.insetBy(dx: 0.25, dy: 0.25), xRadius: 3, yRadius: 3)
             NSGraphicsContext.saveGraphicsState()
             GraphColor.background.setFill()
             bg.fill()
             bg.addClip()
-            draw(series: series, maxY: maxY, now: now, in: rect.insetBy(dx: 0.5, dy: 0.5), lineWidth: 1.0)
+            draw(in: rect.insetBy(dx: 0.5, dy: 0.5), lineWidth: 1.0)
             NSGraphicsContext.restoreGraphicsState()
             GraphColor.border.setStroke()
             bg.lineWidth = 0.5

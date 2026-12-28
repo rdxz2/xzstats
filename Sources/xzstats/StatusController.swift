@@ -11,6 +11,8 @@ final class StatusController: NSObject {
     private var timer: DispatchSourceTimer?
     private var pressureSource: DispatchSourceMemoryPressure!
     private var sparklineSignatures: [Metric: [Int16]] = [:]
+    private var batteryDrawnAt = 0.0
+    private var batteryColor: NSColor?
     private var pauseReasons = Set<String>()
     private var settingsWindow: SettingsWindowController?
 
@@ -112,7 +114,7 @@ final class StatusController: NSObject {
             guard let item = items[m] else { continue }
             let sample: String
             switch m {
-            case .cpu, .disk: sample = m.label + "100%"
+            case .cpu, .disk, .battery: sample = m.label + "100%"
             case .load: sample = m.label + "99.99"
             case .ram, .swap: sample = m.label + "999.9G"
             case .net: sample = bits ? "↓999.9Kb ↑999.9Kb" : "↓999.9K ↑999.9K"
@@ -170,11 +172,17 @@ final class StatusController: NSObject {
                     btn.title = text
                 }
             }
-            if menuBarGraphs, let (series, maxY) = Sparkline.data(for: m, metrics: metrics, now: now) {
-                let signature = Sparkline.signature(series: series, maxY: maxY, now: now, size: Self.sparklineSize)
+            if m == .battery && btn.image != nil && metrics.batterySampledAt == batteryDrawnAt { continue } // new data once a minute
+            if menuBarGraphs, let sparkline = Sparkline.data(for: m, metrics: metrics, now: now) {
+                if m == .battery {
+                    batteryDrawnAt = metrics.batterySampledAt
+                    if batteryColor != sparkline.series[0].color { sparklineSignatures[m] = nil } // same line, new color
+                    batteryColor = sparkline.series[0].color
+                }
+                let signature = sparkline.signature(size: Self.sparklineSize)
                 if !Sparkline.looksSame(sparklineSignatures[m] ?? [], signature) {
                     sparklineSignatures[m] = signature
-                    btn.image = Sparkline.image(series: series, maxY: maxY, now: now, size: Self.sparklineSize)
+                    btn.image = sparkline.image(size: Self.sparklineSize)
                 }
             }
         }

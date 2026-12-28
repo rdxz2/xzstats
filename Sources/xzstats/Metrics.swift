@@ -117,6 +117,14 @@ final class Metrics {
     private(set) var swapHistory = MetricHistory(capacity: 32) // sampled every 5s
     private(set) var downHistory = MetricHistory()
     private(set) var upHistory = MetricHistory()
+    // sampled every minute, so the raw part is not used
+    private(set) var chargeHistory = MetricHistory(capacity: 2)
+    private(set) var powerHistory = MetricHistory(capacity: 2)
+    private(set) var pluggedHistory = MetricHistory(capacity: 2) // 1 = plugged in, 0 = on battery
+
+    let battery = Battery()
+    /// `MetricHistory.clock()` of the last battery sample.
+    private(set) var batterySampledAt = 0.0
 
     /// Set by `StatusController` from kernel memory pressure events.
     var pressure = DispatchSource.MemoryPressureEvent.normal
@@ -164,6 +172,18 @@ final class Metrics {
             }
         } else {
             prevNet.removeAll(keepingCapacity: true); down = nil; up = nil
+        }
+        if !want.contains(.battery) {
+            battery.resetAverage()
+            batterySampledAt = 0
+        } else if clock - batterySampledAt >= 60 { // this clock runs during sleep, so waking up samples at once
+            batterySampledAt = clock
+            battery.sample()
+            if let r = battery.reading {
+                chargeHistory.append(t, Double(r.percent), clock: clock)
+                pluggedHistory.append(t, r.pluggedIn ? 1 : 0, clock: clock)
+            }
+            if let watts = battery.averageWatts { powerHistory.append(t, watts, clock: clock) }
         }
     }
 
@@ -272,6 +292,9 @@ final class Metrics {
             guard diskTotal > 0 else { return detail ? "–" : "  –%" }
             let pct = Double(diskTotal - diskFree) / Double(diskTotal) * 100
             return detail ? String(format: "%.0f%% used, ", pct) + "\(human(Double(diskFree))) free of \(human(Double(diskTotal)))" : String(format: "%3.0f%%", pct)
+        case .battery:
+            if detail { return battery.text() ?? "–" }
+            return battery.reading.map { String(format: "%3d%%", $0.percent) } ?? "  –%"
         case .net:
             let k = bits ? 8.0 : 1.0
             let dash = String(repeating: " ", count: bits ? 6 : 5) + "–"

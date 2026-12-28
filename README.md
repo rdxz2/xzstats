@@ -1,6 +1,6 @@
 # xzstats
 
-Minimal macOS menu bar system monitor. Plain text in the bar, one menu bar item per metric: CPU usage, CPU load, RAM, swap, disk, network. Hide any you do not need. Refresh 1 / 2 / 3 / 5 s.
+Minimal macOS menu bar system monitor. Plain text in the bar, one menu bar item per metric: CPU usage, CPU load, RAM, swap, disk, network, battery (off by default). Hide any you do not need. Refresh 1 / 2 / 3 / 5 s.
 
 ```
 C 12%   L 1.82   R 8.1G   S 0.5G   D 40%   ↓  9.2K ↑ 13.3K
@@ -13,7 +13,7 @@ Needs macOS 14+ and Xcode command line tools. No developer account needed (ad-ho
 ./build.sh --install   # build, copy to /Applications, launch
 ```
 
-Click a menu bar item for its graph (2m / 1h / 24h), top processes and battery details. Click **Now** or **Avg** to change the ranking. Right-click a process to quit it or show it in Finder. The RAM value turns orange or red when macOS reports memory pressure. Graph history is lost when the app restarts.
+Click a menu bar item for its graph (2m / 1h / 24h), top processes and battery details. Click **Now** or **Avg** to change the ranking. Right-click a process to quit it or show it in Finder. The RAM value turns orange or red when macOS reports memory pressure. The battery item shows a 24-hour charge graph (green = plugged in, orange = 20% or less). Its popup shows charge and power use for the last 1h / 24h. Graph history is lost when the app restarts.
 
 The popup also has **Settings…** (interval, visible metrics, graphs, network unit, launch at login).
 

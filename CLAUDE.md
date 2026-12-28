@@ -1,6 +1,6 @@
 # xzstats
 
-Minimal macOS menu bar system monitor (CPU usage, CPU load, RAM, swap, disk, network). Personal use, installed locally, ad-hoc signed (no paid developer account).
+Minimal macOS menu bar system monitor (CPU usage, CPU load, RAM, swap, disk, network, battery). Personal use, installed locally, ad-hoc signed (no paid developer account).
 
 ## Layout
 - `GEMINI.md` is a symlink to this file. Edit `CLAUDE.md` only.
@@ -10,9 +10,9 @@ Minimal macOS menu bar system monitor (CPU usage, CPU load, RAM, swap, disk, net
 - `Sources/xzstats/TopProcesses.swift`: samples per-process CPU/RAM (`ps`) and network (`nettop`) in the background (every `min(60s, topInterval)` over a rolling `topInterval` window), computes top-10 Now (latest sample), Avg, P90, and Share/%RAM, and re-ranks on every sample (plus manual refresh). Ranked by Avg or Now (`Settings.topByNow`, click the column header). `Settings.topInterval` is the window length only ("Top 10 window", default 1800s / 30m).
 - `Sources/xzstats/PopupController.swift`: `NSPopover` for the clicked metric (CoreGraphics `GraphView` with a 2m/1h/24h switch + top-10 `Process`/`Now`/`Avg`/`P90`/`Share` or `%RAM` table for CPU, load, RAM, network) with a manual refresh button. Stacked share columns mirror the table: same rows, order and colors, the rest is gray Other.
 - `Sources/xzstats/ProcessMenu.swift`: right-click menu of a top-10 row (Quit, Force Quit with confirmation, Show in Finder). Acts on all processes with that name; `loginwindow` is blocked because quitting it logs the user out.
-- `Sources/xzstats/Battery.swift`: battery lines at the bottom of every popup (time left, watts, health, cycles). Read only while a popup is open; health runs `system_profiler` once per launch.
+- `Sources/xzstats/Battery.swift`: battery reading (~1-2ms). `sample()` runs once a minute while the battery item is on and averages the power from the running totals in `PowerTelemetryData`; a single `SystemLoad` value is often a short spike. `refresh()` runs while a popup is open. Without the battery item, its text lines are at the bottom of every popup. Health runs `system_profiler` once per launch.
 - `Sources/xzstats/NowPlaying.swift`: PARKED, compiled but not wired in. Now Playing monitor: `media-control` CLI stream (`brew install media-control`; **required to detect foobar2000**), `DistributedNotificationCenter` + startup AppleScript query (Spotify, Apple Music; needs Automation permission), weak foobar2000 fallback, transport controls.
-- `Sources/xzstats/Sparkline.swift`: 2-minute sparkline series builder and CoreGraphics drawer for menu bar items. `signature()` = line height per pixel column; `StatusController` redraws the image only when a column moves by more than one pixel.
+- `Sources/xzstats/Sparkline.swift`: sparkline data and CoreGraphics drawer for menu bar items (2 minutes; battery 24 hours). `signature()` = line height per pixel column; `StatusController` redraws the image only when a column moves by more than one pixel.
 - `Sources/xzstats/StatusController.swift`: per-metric fixed-width `NSStatusItem`s (Cmd-draggable via `autosaveName`, optional 28×16 sparkline next to text, click opens that metric's `PopupController`), timer, sleep/lock pause.
 - `Sources/xzstats/SettingsWindow.swift`: the single AppKit settings window.
 - `Sources/xzstats/Settings.swift`: `Metric` enum and `UserDefaults` settings.
@@ -27,11 +27,11 @@ Minimal macOS menu bar system monitor (CPU usage, CPU load, RAM, swap, disk, net
 ## Rules for changes
 - **Battery is the top priority.** Nothing may add wakeups or per-tick work without a measured reason.
   - One `DispatchSourceTimer` with leeway. Paused on sleep, display sleep and lock.
-  - Sample only enabled metrics. Swap every 5s, disk every 30s, top processes every `min(60s, topInterval)` in background (tables re-ranked on each sample, no extra timer).
+  - Sample only enabled metrics. Swap every 5s, disk every 30s, battery every 60s (its sparkline is only checked on a new sample), top processes every `min(60s, topInterval)` in background (tables re-ranked on each sample, no extra timer).
   - Popup details and historical graphs are computed/drawn only while the popup is open.
   - No SwiftUI, Combine, Swift concurrency or third-party packages.
 - **Fixed-width text.** Bar text uses a monospaced font and padded values (`human(..., pad: true)`, `%3.0f%%`, `%5.2f`) so the width never changes between refreshes. Keep this when adding metrics.
-- **Labels** are one letter, tight to the value: `C` CPU, `L` load, `R` RAM, `S` swap, `D` disk. Network has none (the `↓ ↑` arrows are enough). Defined in `Metric.label` (`Settings.swift`). Keep them short; width is what makes macOS collapse items.
+- **Labels** are one letter, tight to the value: `C` CPU, `L` load, `R` RAM, `S` swap, `D` disk, `B` battery. Network has none (the `↓ ↑` arrows are enough). Defined in `Metric.label` (`Settings.swift`). Keep them short; width is what makes macOS collapse items.
 - **Per-metric status items** with precomputed fixed `statusItem.length` and `autosaveName` (`xzstats.<metric>`) so each metric can be Cmd-dragged independently. Optional 28×16 sparkline image (`Settings.menuBarGraphs`) sits to the right of the text for all metrics except Disk. Clicking an item toggles `PopupController` for that metric. Settings keeps at least one metric enabled, otherwise Settings becomes unreachable.
 - Memory pressure comes from a kernel event source (no polling). It colors the RAM text orange (high) or red (critical).
 - Avoid APIs that go through XPC/IPC services in the timer path. Example: `URLResourceValues` "important usage" capacity costs about 20ms per call (CacheDelete), so disk uses `statfs`.
@@ -80,6 +80,7 @@ The main thread should be ~99% in `mach_msg` (idle). If it shows `popUpStatusIte
 | 2026-12-28 | Tables and share charts re-rank on every 1m sample (2s, 3 menu bar metrics: CPU, RAM, net; popup closed) | ~0.91% (100s window, `0:00.44 -> 0:01.35`), 83MB RSS |
 | 2026-12-28 | Before the next row, re-measured (5s, 3 menu bar metrics: CPU, RAM, net; popup closed) | ~0.95% (110s window, `1:45.47 -> 1:46.51`), 94MB RSS |
 | 2026-12-28 | Skip unchanged sparklines + 24h minute history + pressure events + Now column (5s, same metrics; popup closed) | ~0.82% (110s window, `0:00.42 -> 0:01.32`; Mac in use, one run, so the gain is near noise), 82MB RSS |
+| 2026-12-28 | Battery item with 24h sparkline (5s, CPU, RAM, net + battery; popup closed) | ~0.83% with battery (105s window, `0:00.40 -> 0:01.27`), ~0.89% without (`0:00.33 -> 0:01.26`); one run each, no measurable cost, 84MB RSS |
 
 Remaining cost is mostly the status item text redraw (Core Animation flush) on each refresh. Ideas not yet tried: default to a 5s interval, redraw only the metrics that changed.
 
