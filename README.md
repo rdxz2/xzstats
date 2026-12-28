@@ -13,7 +13,7 @@ Needs macOS 14+ and Xcode command line tools. No developer account needed (ad-ho
 ./build.sh --install   # build, copy to /Applications, launch
 ```
 
-Click a menu bar item for its graph (2m / 1h / 24h), top processes and battery details. Click **Now** or **Avg** to change the ranking. Right-click a process to quit it or show it in Finder. The RAM value turns orange or red when macOS reports memory pressure. The battery item shows a 24-hour charge graph (green = plugged in, orange = 20% or less). Its popup shows charge and power use for the last 1h / 24h. Graph history is lost when the app restarts.
+Click a menu bar item for its graph (2m / 1h / 24h), top processes and battery details. Click **Now** or **Avg** to change the ranking. Right-click a process to quit it or show it in Finder. The RAM value turns orange or red when macOS reports memory pressure. The battery item shows the average power use in watts, updated once a minute, with a 1-hour graph (green = plugged in, orange = 20% charge or less). The first value needs about a minute after launch. Its popup shows charge and power use for the last 1h / 24h, and which apps use the most energy (system processes are not included). Graph history is lost when the app restarts.
 
 The popup also has **Settings…** (interval, visible metrics, graphs, network unit, launch at login).
 

@@ -2,6 +2,8 @@ import AppKit
 
 final class StatusController: NSObject {
     private static let sparklineSize = NSSize(width: 28, height: 16)
+    /// A graph alone does not redraw an item more often than this (seconds). See `updateBar`.
+    private static let graphInterval = 15.0
 
     private let metrics = Metrics()
     private lazy var top = TopProcesses(cores: metrics.cores, ramTotal: metrics.ramTotal)
@@ -11,6 +13,7 @@ final class StatusController: NSObject {
     private var timer: DispatchSourceTimer?
     private var pressureSource: DispatchSourceMemoryPressure!
     private var sparklineSignatures: [Metric: [Int16]] = [:]
+    private var sparklineDrawnAt: [Metric: Double] = [:]
     private var batteryDrawnAt = 0.0
     private var batteryColor: NSColor?
     private var pauseReasons = Set<String>()
@@ -114,7 +117,8 @@ final class StatusController: NSObject {
             guard let item = items[m] else { continue }
             let sample: String
             switch m {
-            case .cpu, .disk, .battery: sample = m.label + "100%"
+            case .cpu, .disk: sample = m.label + "100%"
+            case .battery: sample = m.label + "99.9W"
             case .load: sample = m.label + "99.99"
             case .ram, .swap: sample = m.label + "999.9G"
             case .net: sample = bits ? "↓999.9Kb ↑999.9Kb" : "↓999.9K ↑999.9K"
@@ -157,13 +161,16 @@ final class StatusController: NSObject {
         updatePopupIfOpen()
     }
 
+    /// macOS renders the whole item again on any change, and text alone costs as much as text plus graph.
+    /// So a graph is updated together with the text, and on its own only every `graphInterval`.
     private func updateBar() {
         guard !shown.isEmpty else { return }
         let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
         for m in shown {
             guard let btn = items[m]?.button else { continue }
             let text = m.label + metrics.text(m, detail: false, bits: bits)
-            if btn.title != text { // skip redraw when unchanged
+            let textChanged = btn.title != text
+            if textChanged { // skip redraw when unchanged
                 if m == .ram && metrics.pressure != .normal {
                     // orange, not yellow: yellow is unreadable on a light menu bar
                     let color = metrics.pressure == .critical ? NSColor.systemRed : .systemOrange
@@ -173,7 +180,8 @@ final class StatusController: NSObject {
                 }
             }
             if m == .battery && btn.image != nil && metrics.batterySampledAt == batteryDrawnAt { continue } // new data once a minute
-            if menuBarGraphs, let sparkline = Sparkline.data(for: m, metrics: metrics, now: now) {
+            let graphDue = textChanged || btn.image == nil || now - (sparklineDrawnAt[m] ?? 0) >= Self.graphInterval
+            if menuBarGraphs, graphDue, let sparkline = Sparkline.data(for: m, metrics: metrics, now: now) {
                 if m == .battery {
                     batteryDrawnAt = metrics.batterySampledAt
                     if batteryColor != sparkline.series[0].color { sparklineSignatures[m] = nil } // same line, new color
@@ -182,6 +190,7 @@ final class StatusController: NSObject {
                 let signature = sparkline.signature(size: Self.sparklineSize)
                 if !Sparkline.looksSame(sparklineSignatures[m] ?? [], signature) {
                     sparklineSignatures[m] = signature
+                    sparklineDrawnAt[m] = now
                     btn.image = sparkline.image(size: Self.sparklineSize)
                 }
             }

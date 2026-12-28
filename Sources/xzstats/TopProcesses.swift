@@ -15,7 +15,7 @@ struct ShareTick {
     let other: Double
 }
 
-/// Samples per-process CPU, RAM, and network usage in the background (every min(60s, window)),
+/// Samples per-process CPU, RAM, energy, and network usage in the background (every min(60s, window)),
 /// keeping a rolling window to compute average and p90 per process.
 /// Tables rank by window average, or by the latest sample when `Settings.topByNow` is on.
 /// Tables and share charts are re-ranked together on every sample.
@@ -28,6 +28,8 @@ final class TopProcesses {
         let pcpu: Double
         let rssBytes: UInt64
         let cpuSeconds: Double
+        /// Total energy used so far. nil for processes of root and other users (needs root).
+        let joules: Double?
     }
 
     private struct RawSnapshot {
@@ -44,6 +46,7 @@ final class TopProcesses {
         let ramUsed: UInt64
         let cpuSecs: [String: Double]
         let ramBytes: [String: UInt64]
+        let joules: [String: Double]
         let netDownBytes: [String: UInt64]
         let netUpBytes: [String: UInt64]
     }
@@ -60,11 +63,13 @@ final class TopProcesses {
     private(set) var cpu: [TopEntry] = []
     private(set) var load: [TopEntry] = []
     private(set) var ram: [TopEntry] = []
+    private(set) var energy: [TopEntry] = []
     private(set) var netDown: [TopEntry] = []
     private(set) var netUp: [TopEntry] = []
     private(set) var cpuHistory: [ShareTick] = []
     private(set) var loadHistory: [ShareTick] = []
     private(set) var ramHistory: [ShareTick] = []
+    private(set) var energyHistory: [ShareTick] = []
     private(set) var netDownHistory: [ShareTick] = []
     private(set) var netUpHistory: [ShareTick] = []
     private(set) var lastUpdated: Date?
@@ -82,7 +87,8 @@ final class TopProcesses {
         case .load: return load
         case .ram: return ram
         case .net: return netDown
-        case .swap, .disk, .battery: return []
+        case .battery: return energy
+        case .swap, .disk: return []
         }
     }
 
@@ -92,7 +98,8 @@ final class TopProcesses {
         case .load: return loadHistory
         case .ram: return ramHistory
         case .net: return netDownHistory
-        case .swap, .disk, .battery: return []
+        case .battery: return energyHistory
+        case .swap, .disk: return []
         }
     }
 
@@ -138,14 +145,12 @@ final class TopProcesses {
             let dt = curr.uptime - prev.uptime
             if dt > 0 {
                 var cpuSecs: [String: Double] = [:]
+                var joules: [String: Double] = [:]
                 for (pid, p) in curr.ps {
-                    let delta: Double
-                    if let old = prev.ps[pid], old.name == p.name {
-                        delta = max(0, p.cpuSeconds - old.cpuSeconds)
-                    } else {
-                        delta = p.cpuSeconds
-                    }
+                    let old = prev.ps[pid].flatMap { $0.name == p.name ? $0 : nil } // nil = new process
+                    let delta = max(0, p.cpuSeconds - (old?.cpuSeconds ?? 0))
                     if delta > 0 { cpuSecs[p.name, default: 0] += delta }
+                    if let j = p.joules, j > old?.joules ?? 0 { joules[p.name, default: 0] += j - (old?.joules ?? 0) }
                 }
 
                 var ramBytes: [String: UInt64] = [:]
@@ -175,6 +180,7 @@ final class TopProcesses {
                     ramUsed: curr.ramUsed,
                     cpuSecs: cpuSecs,
                     ramBytes: ramBytes,
+                    joules: joules,
                     netDownBytes: netDownBytes,
                     netUpBytes: netUpBytes
                 ))
@@ -216,7 +222,10 @@ final class TopProcesses {
 
         recomputeCPUAndLoad()
         recomputeRAM()
-        recomputeNet()
+        (energy, energyHistory) = recomputeRate(count: 10, format: { $0 < 1 ? String(format: "%.0f mW", $0 * 1000) : String(format: "%.1f W", $0) }) { $0.joules }
+        let netRate = { (v: Double) in human(v, base: 1000) + "/s" }
+        (netDown, netDownHistory) = recomputeRate(count: 5, format: netRate) { $0.netDownBytes.mapValues { Double($0) } }
+        (netUp, netUpHistory) = recomputeRate(count: 5, format: netRate) { $0.netUpBytes.mapValues { Double($0) } }
     }
 
     private func recomputeCPUAndLoad() {
@@ -257,29 +266,24 @@ final class TopProcesses {
         ramHistory = buildShareHistory(topNames: ranked.map(\.name), totalOf: { Double($0.ramUsed) }) { $0.ramBytes.mapValues { Double($0) } }
     }
 
-    private func recomputeNet() {
-        (netDown, netDownHistory) = recomputeNetDirection { $0.netDownBytes }
-        (netUp, netUpHistory) = recomputeNetDirection { $0.netUpBytes }
-    }
-
-    private func recomputeNetDirection(bytesOf: (IntervalSample) -> [String: UInt64]) -> ([TopEntry], [ShareTick]) {
+    /// Table and share chart for a value that adds up over time (bytes, joules), shown per second.
+    private func recomputeRate(count: Int, format: (Double) -> String, valuesOf: (IntervalSample) -> [String: Double]) -> ([TopEntry], [ShareTick]) {
         var samples: [String: [Double]] = [:]
-        var totalBytes: [String: UInt64] = [:]
+        var totals: [String: Double] = [:]
         for iv in intervals {
-            for (name, bytes) in bytesOf(iv) {
-                totalBytes[name, default: 0] += bytes
-                samples[name, default: []].append(Double(bytes) / iv.dt)
+            for (name, value) in valuesOf(iv) {
+                totals[name, default: 0] += value
+                samples[name, default: []].append(value / iv.dt)
             }
         }
         let last = intervals.last!
-        let grandTotal = Double(totalBytes.values.reduce(0, +))
-        let ranked = rank(samples, latest: bytesOf(last).mapValues { Double($0) / last.dt }, count: 5)
-        let rate = { (v: Double) in human(v, base: 1000) + "/s" }
+        let grandTotal = totals.values.reduce(0, +)
+        let ranked = rank(samples, latest: valuesOf(last).mapValues { $0 / last.dt }, count: count)
         let entries = ranked.map {
-            TopEntry(name: $0.name, now: rate($0.now), avg: rate($0.avg), p90: rate($0.p90),
-                     percent: grandTotal > 0 ? Double(totalBytes[$0.name] ?? 0) / grandTotal * 100 : 0)
+            TopEntry(name: $0.name, now: format($0.now), avg: format($0.avg), p90: format($0.p90),
+                     percent: grandTotal > 0 ? (totals[$0.name] ?? 0) / grandTotal * 100 : 0)
         }
-        return (entries, buildShareHistory(topNames: ranked.map(\.name)) { bytesOf($0).mapValues { Double($0) } })
+        return (entries, buildShareHistory(topNames: ranked.map(\.name), valuesOf: valuesOf))
     }
 
     /// `totalOf` overrides the 100% base (default: sum of all processes). RAM uses system used memory.
@@ -413,7 +417,12 @@ final class TopProcesses {
                   let rssKB = UInt64(parts[2]),
                   let cpuSecs = parseCPUTime(parts[3]) else { continue }
             let name = processName(from: String(parts[4]))
-            result[pid] = PsProc(name: name, pcpu: pcpu, rssBytes: rssKB * 1024, cpuSeconds: cpuSecs)
+            var usage = rusage_info_v6()
+            let readable = withUnsafeMutablePointer(to: &usage) {
+                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V6, $0) }
+            } == 0
+            result[pid] = PsProc(name: name, pcpu: pcpu, rssBytes: rssKB * 1024, cpuSeconds: cpuSecs,
+                                 joules: readable ? Double(usage.ri_energy_nj) / 1e9 : nil)
         }
         return result
     }

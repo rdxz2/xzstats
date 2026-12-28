@@ -5,7 +5,7 @@ struct SparklineSeries {
     let color: NSColor
 }
 
-/// Sparkline data and drawing for menu bar items: 24 hours for the battery, 2 minutes for the rest.
+/// Sparkline data and drawing for menu bar items: 1 hour of power use for the battery, 2 minutes for the rest.
 struct Sparkline {
     let series: [SparklineSeries]
     let maxY: Double
@@ -42,9 +42,9 @@ struct Sparkline {
             ]
             return .init(series: series, maxY: max(peak * 1.15, 1000), now: now)
         case .battery:
-            let (points, now) = metrics.chargeHistory.points(range: .day)
-            return .init(series: [.init(points: points, color: GraphColor.battery(metrics.battery.reading))], maxY: 100,
-                         now: now, window: Double(GraphRange.day.rawValue), maxGap: GraphRange.day.maxGap)
+            let (points, now) = metrics.powerHistory.points(range: .hour)
+            return .init(series: [.init(points: points, color: GraphColor.battery(metrics.battery.reading))], maxY: Metrics.powerCap(points),
+                         now: now, window: Double(GraphRange.hour.rawValue), maxGap: GraphRange.hour.maxGap)
         case .disk:
             return nil
         }

@@ -769,7 +769,9 @@ private final class MetricCardView: NSView {
                 TopSectionView(title: "↓ Download", color: GraphColor.netDown, width: Self.innerWidth, rowCount: 5, barHeight: 72, pctHeader: "Share", isRAM: false, processMenu: processMenu, onSortChange: onSortChange),
                 TopSectionView(title: "↑ Upload", color: GraphColor.netUp, width: Self.innerWidth, rowCount: 5, barHeight: 72, pctHeader: "Share", isRAM: false, processMenu: processMenu, onSortChange: onSortChange),
             ]
-        case .swap, .disk, .battery:
+        case .battery:
+            sections = [TopSectionView(title: "Energy by app (system processes not included)", color: GraphColor.power, width: Self.innerWidth, rowCount: 10, barHeight: 92, pctHeader: "Share", isRAM: false, processMenu: processMenu, onSortChange: onSortChange)]
+        case .swap, .disk:
             sections = []
         }
 
@@ -996,7 +998,7 @@ private final class MetricCardView: NSView {
                 }
 
                 let power = points(metrics.powerHistory)
-                let cap = max(10, ceil((power.map(\.v).max() ?? 0) * 1.15 / 10) * 10)
+                let cap = Metrics.powerCap(power)
                 powerGraph.range = range
                 powerGraph.now = graphView.now
                 powerGraph.shaded = graphView.shaded
@@ -1179,7 +1181,7 @@ final class PopupController: NSObject, NSPopoverDelegate {
             laidOutMetrics = shown
         }
 
-        let hasAnyTop = shown.contains { $0 == .cpu || $0 == .load || $0 == .ram || $0 == .net }
+        let hasAnyTop = shown.contains { $0 != .swap && $0 != .disk }
         refreshBtn.isHidden = !hasAnyTop
         refreshBtn.isEnabled = !top.isRefreshing
         if hasAnyTop {

@@ -93,6 +93,11 @@ struct MetricHistory {
 final class Metrics {
     static let historyWindow: Double = 120 // 2 minutes
 
+    /// Top of a power graph in watts: steps of 10, at least 10 so small changes at idle do not look like spikes.
+    static func powerCap(_ points: [(t: Double, v: Double)]) -> Double {
+        max(10, ceil((points.map(\.v).max() ?? 0) * 1.15 / 10) * 10)
+    }
+
     private let host = mach_host_self()
     private var pageSize: vm_size_t = 0
 
@@ -294,7 +299,8 @@ final class Metrics {
             return detail ? String(format: "%.0f%% used, ", pct) + "\(human(Double(diskFree))) free of \(human(Double(diskTotal)))" : String(format: "%3.0f%%", pct)
         case .battery:
             if detail { return battery.text() ?? "–" }
-            return battery.reading.map { String(format: "%3d%%", $0.percent) } ?? "  –%"
+            // average only: a single reading is often a short spike, so the first minute shows a dash
+            return battery.averageWatts.map { String(format: $0 < 99.95 ? "%4.1fW" : "%4.0fW", $0) } ?? "   –W"
         case .net:
             let k = bits ? 8.0 : 1.0
             let dash = String(repeating: " ", count: bits ? 6 : 5) + "–"
