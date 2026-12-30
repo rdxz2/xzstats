@@ -26,7 +26,9 @@ final class TopProcesses {
     private struct PsProc {
         let name: String
         let pcpu: Double
-        let rssBytes: UInt64
+        /// Memory footprint like Activity Monitor (includes compressed memory).
+        /// Resident size for processes of root and other users, whose footprint needs root.
+        let ramBytes: UInt64
         let cpuSeconds: Double
         /// Total energy used so far. nil for processes of root and other users (needs root).
         let joules: Double?
@@ -154,8 +156,8 @@ final class TopProcesses {
                 }
 
                 var ramBytes: [String: UInt64] = [:]
-                for p in curr.ps.values where p.rssBytes > 0 {
-                    ramBytes[p.name, default: 0] += p.rssBytes
+                for p in curr.ps.values where p.ramBytes > 0 {
+                    ramBytes[p.name, default: 0] += p.ramBytes
                 }
 
                 var netDownBytes: [String: UInt64] = [:]
@@ -164,8 +166,9 @@ final class TopProcesses {
                     let drx: UInt64
                     let dtx: UInt64
                     if let old = prev.net[pid], old.name == n.name {
-                        drx = n.rx >= old.rx ? n.rx - old.rx : n.rx
-                        dtx = n.tx >= old.tx ? n.tx - old.tx : n.tx
+                        // nettop sums open connections only, so the total drops when one closes. That is not new traffic.
+                        drx = n.rx >= old.rx ? n.rx - old.rx : 0
+                        dtx = n.tx >= old.tx ? n.tx - old.tx : 0
                     } else {
                         drx = n.rx
                         dtx = n.tx
@@ -325,7 +328,7 @@ final class TopProcesses {
         var ramByName: [String: UInt64] = [:]
         for p in snap.ps.values {
             if p.pcpu > 0 { cpuByName[p.name, default: 0] += p.pcpu }
-            if p.rssBytes > 0 { ramByName[p.name, default: 0] += p.rssBytes }
+            if p.ramBytes > 0 { ramByName[p.name, default: 0] += p.ramBytes }
         }
 
         let cpuTotal = cpuByName.values.reduce(0, +)
@@ -421,7 +424,7 @@ final class TopProcesses {
             let readable = withUnsafeMutablePointer(to: &usage) {
                 $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V6, $0) }
             } == 0
-            result[pid] = PsProc(name: name, pcpu: pcpu, rssBytes: rssKB * 1024, cpuSeconds: cpuSecs,
+            result[pid] = PsProc(name: name, pcpu: pcpu, ramBytes: readable ? usage.ri_phys_footprint : rssKB * 1024, cpuSeconds: cpuSecs,
                                  joules: readable ? Double(usage.ri_energy_nj) / 1e9 : nil)
         }
         return result
