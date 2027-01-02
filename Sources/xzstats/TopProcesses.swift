@@ -9,7 +9,8 @@ struct TopEntry {
 }
 
 struct ShareTick {
-    let uptime: Double
+    /// Wall clock: uptime stops during sleep.
+    let date: Date
     /// Shares (0..100) for the processes in the table, aligned by row index.
     let top: [Double]
     let other: Double
@@ -44,6 +45,7 @@ final class TopProcesses {
 
     private struct IntervalSample {
         let uptime: Double
+        let date: Date
         let dt: Double
         let ramUsed: UInt64
         let cpuSecs: [String: Double]
@@ -179,6 +181,7 @@ final class TopProcesses {
 
                 intervals.append(IntervalSample(
                     uptime: curr.uptime,
+                    date: curr.wallDate,
                     dt: dt,
                     ramUsed: curr.ramUsed,
                     cpuSecs: cpuSecs,
@@ -301,17 +304,17 @@ final class TopProcesses {
             let named = topValues.reduce(0, +)
             let total = max(totalOf?(iv) ?? map.values.reduce(0, +), named)
             guard total > 0 else {
-                return ShareTick(uptime: iv.uptime, top: topValues, other: 0)
+                return ShareTick(date: iv.date, top: topValues, other: 0)
             }
             return ShareTick(
-                uptime: iv.uptime,
+                date: iv.date,
                 top: topValues.map { $0 / total * 100 },
                 other: max(0, 100 - named / total * 100)
             )
         }
     }
 
-    private static func snapshotTick(uptime: Double, entries: [TopEntry]) -> [ShareTick] {
+    private static func snapshotTick(date: Date, entries: [TopEntry]) -> [ShareTick] {
         guard !entries.isEmpty else { return [] }
         var used = 0.0
         let top = entries.map { e -> Double in
@@ -319,7 +322,7 @@ final class TopProcesses {
             used += pct
             return pct
         }
-        return [ShareTick(uptime: uptime, top: top, other: max(0, 100 - used))]
+        return [ShareTick(date: date, top: top, other: max(0, 100 - used))]
     }
 
     /// Fallback used only right after startup before the first 1-minute interval exists.
@@ -344,7 +347,7 @@ final class TopProcesses {
             let share = cpuTotal > 0 ? pcpu / cpuTotal * 100 : 0
             return TopEntry(name: name, now: l, avg: l, p90: l, percent: share)
         }
-        cpuHistory = Self.snapshotTick(uptime: snap.uptime, entries: cpu)
+        cpuHistory = Self.snapshotTick(date: snap.wallDate, entries: cpu)
         loadHistory = cpuHistory
 
         let totalRam = Double(ramTotal)
@@ -362,7 +365,7 @@ final class TopProcesses {
                 used += pct
                 return pct
             }
-            ramHistory = [ShareTick(uptime: snap.uptime, top: top, other: max(0, 100 - used))]
+            ramHistory = [ShareTick(date: snap.wallDate, top: top, other: max(0, 100 - used))]
         } else {
             ramHistory = []
         }
@@ -378,7 +381,7 @@ final class TopProcesses {
                 let s = human(Double(bytes), base: 1000)
                 return TopEntry(name: name, now: "–", avg: s, p90: "–", percent: total > 0 ? Double(bytes) / total * 100 : 0)
             }
-            return (list, Self.snapshotTick(uptime: snap.uptime, entries: list))
+            return (list, Self.snapshotTick(date: snap.wallDate, entries: list))
         }
         (netDown, netDownHistory) = snapshotNet { rx, _ in rx }
         (netUp, netUpHistory) = snapshotNet { _, tx in tx }

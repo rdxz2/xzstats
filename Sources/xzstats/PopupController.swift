@@ -51,6 +51,15 @@ private func formatAge(_ delta: Double, nowBelow: Int = 1) -> String {
     return small == 0 ? "-\(big)\(units.0)" : "-\(big)\(units.0)\(small)\(units.1)"
 }
 
+/// Clock times in local time.
+private func clockFormatter(_ format: String) -> DateFormatter {
+    let f = DateFormatter()
+    f.dateFormat = format
+    return f
+}
+private let minuteFormat = clockFormatter("HH:mm")
+private let secondFormat = clockFormatter("HH:mm:ss")
+
 /// Simple historical line/area chart drawn with CoreGraphics.
 /// Only redrawn while the popup is open.
 private final class GraphView: NSView {
@@ -229,8 +238,10 @@ private final class GraphView: NSView {
         // Dots & value text for each series at snapped timestamp
         let valFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold)
         let timeFont = NSFont.monospacedSystemFont(ofSize: 9, weight: .regular)
+        let age = now - snapped.t
+        let time = (range == .live ? secondFormat : minuteFormat).string(from: Date(timeIntervalSinceNow: -age))
         let tooltip = NSMutableAttributedString(
-            string: "\(formatAge(now - snapped.t)) · ",
+            string: "\(formatAge(age)) · \(time) · ",
             attributes: [.font: timeFont, .foregroundColor: GraphColor.axisText]
         )
         for (i, s) in series.enumerated() {
@@ -294,7 +305,7 @@ private final class ShareBarView: NSView {
     }
 
     struct HoverInfo {
-        let age: String
+        let time: String
         let items: [HoverItem]
         let rowIndex: Int?
         let midX: CGFloat
@@ -315,10 +326,9 @@ private final class ShareBarView: NSView {
     var topNames: [String] = [] { didSet { rebuildLayout() } }
     var shades: [NSColor] = [] { didSet { rebuildLayout() } }
     var isRAM = false
-    var now: Double = 0
     var onHover: ((HoverInfo?) -> Void)?
 
-    private var columns: [(rect: NSRect, uptime: Double, slices: [Slice])] = []
+    private var columns: [(rect: NSRect, date: Date, slices: [Slice])] = []
     private var hoveredCol: Int?
     private var hoveredSlice: Int?
     private var trackingArea: NSTrackingArea?
@@ -371,7 +381,7 @@ private final class ShareBarView: NSView {
         let slotW = plot.width / CGFloat(slots)
         let gap: CGFloat = slots > 1 ? (slotW >= 4 ? 1.5 : (slotW >= 2.5 ? 1 : 0)) : 0
         let startSlot = slots - n
-        var cols: [(NSRect, Double, [Slice])] = []
+        var cols: [(NSRect, Date, [Slice])] = []
         cols.reserveCapacity(n)
 
         for (ci, tick) in ticks.enumerated() {
@@ -396,7 +406,7 @@ private final class ShareBarView: NSView {
                 let snapped = NSRect(x: last.rect.minX, y: last.rect.minY, width: last.rect.width, height: max(0, plot.maxY - last.rect.minY))
                 slices.append(Slice(rect: snapped, label: last.label, percent: last.percent, color: last.color, rowIndex: last.rowIndex))
             }
-            cols.append((colRect, tick.uptime, slices))
+            cols.append((colRect, tick.date, slices))
         }
         columns = cols
         needsDisplay = true
@@ -423,7 +433,7 @@ private final class ShareBarView: NSView {
             HoverItem(label: s.label, percent: s.percent, color: s.color, isHovered: idx == si)
         }
         let rowIdx = si.flatMap { $0 < col.slices.count ? col.slices[$0].rowIndex : nil }
-        onHover?(HoverInfo(age: formatAge(now - col.uptime, nowBelow: 5), items: items, rowIndex: rowIdx, midX: col.rect.midX))
+        onHover?(HoverInfo(time: "\(formatAge(-col.date.timeIntervalSinceNow, nowBelow: 5)) · \(minuteFormat.string(from: col.date))", items: items, rowIndex: rowIdx, midX: col.rect.midX))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -700,7 +710,7 @@ private final class TopSectionView: NSView {
         shareBar.clearHover()
     }
 
-    func update(entries: [TopEntry], history: [ShareTick], windowDuration: Double, sampleInterval: Double, now: Double) {
+    func update(entries: [TopEntry], history: [ShareTick], windowDuration: Double, sampleInterval: Double) {
         emptyLabel.isHidden = !entries.isEmpty
         for (b, title, active) in [(nowHeader, "Now", Settings.topByNow), (avgHeader, "Avg", !Settings.topByNow)] {
             b.attributedTitle = NSAttributedString(string: active ? title + " ▾" : title, attributes: [
@@ -709,7 +719,6 @@ private final class TopSectionView: NSView {
             ])
         }
         shareBar.isHidden = entries.isEmpty || history.isEmpty
-        shareBar.now = now
         shareBar.windowDuration = windowDuration
         shareBar.totalSlots = max(1, Int((windowDuration / max(sampleInterval, 1)).rounded()))
         shareBar.topNames = entries.map(\.name)
@@ -886,7 +895,7 @@ private final class MetricCardView: NSView {
         let regularFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .regular)
         let boldFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold)
 
-        body.append(NSAttributedString(string: "\(info.age)\n", attributes: [
+        body.append(NSAttributedString(string: "\(info.time)\n", attributes: [
             .font: headerFont,
             .foregroundColor: GraphColor.axisText,
             .paragraphStyle: para,
@@ -924,7 +933,7 @@ private final class MetricCardView: NSView {
         hoverBadge.isHidden = false
     }
 
-    func update(metrics: Metrics, top: TopProcesses, bits: Bool, now: Double) {
+    func update(metrics: Metrics, top: TopProcesses, bits: Bool) {
         if metric == .ram { metrics.sampleSwap() }
         detailLabel.stringValue = metrics.text(metric, detail: true, bits: bits)
 
@@ -1016,10 +1025,10 @@ private final class MetricCardView: NSView {
 
         guard !sections.isEmpty else { return }
         if metric == .net {
-            sections[0].update(entries: top.netDown, history: top.netDownHistory, windowDuration: top.windowDuration, sampleInterval: top.sampleInterval, now: now)
-            sections[1].update(entries: top.netUp, history: top.netUpHistory, windowDuration: top.windowDuration, sampleInterval: top.sampleInterval, now: now)
+            sections[0].update(entries: top.netDown, history: top.netDownHistory, windowDuration: top.windowDuration, sampleInterval: top.sampleInterval)
+            sections[1].update(entries: top.netUp, history: top.netUpHistory, windowDuration: top.windowDuration, sampleInterval: top.sampleInterval)
         } else {
-            sections[0].update(entries: top.entries(for: metric), history: top.history(for: metric), windowDuration: top.windowDuration, sampleInterval: top.sampleInterval, now: now)
+            sections[0].update(entries: top.entries(for: metric), history: top.history(for: metric), windowDuration: top.windowDuration, sampleInterval: top.sampleInterval)
         }
     }
 }
@@ -1028,11 +1037,6 @@ private final class MetricCardView: NSView {
 final class PopupController: NSObject, NSPopoverDelegate {
     private static let colSpacing: CGFloat = 10
     private static let padding: CGFloat = 12
-    private static let timeFmt: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        return f
-    }()
 
     private let popover = NSPopover()
     private let rootStack = NSStackView()
@@ -1185,7 +1189,7 @@ final class PopupController: NSObject, NSPopoverDelegate {
         refreshBtn.isHidden = !hasAnyTop
         refreshBtn.isEnabled = !top.isRefreshing
         if hasAnyTop {
-            let timeStr = top.lastUpdated.map { Self.timeFmt.string(from: $0) } ?? "…"
+            let timeStr = top.lastUpdated.map { minuteFormat.string(from: $0) } ?? "…"
             if top.sampleCount > 0 {
                 let span = top.windowSeconds >= 60
                     ? "\(Int((top.windowSeconds / 60).rounded()))m"
@@ -1199,9 +1203,8 @@ final class PopupController: NSObject, NSPopoverDelegate {
         }
 
         metrics.battery.refresh()
-        let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
         for m in shown {
-            cards[m]?.update(metrics: metrics, top: top, bits: bits, now: now)
+            cards[m]?.update(metrics: metrics, top: top, bits: bits)
         }
 
         // The battery item has its own popup with these lines.
