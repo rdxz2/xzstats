@@ -44,20 +44,26 @@ struct RingBuffer {
     }
 }
 
-/// Raw samples for the 2-minute view plus one average per minute for the last 24 hours (in memory only).
+/// Raw samples for the views up to 5 minutes plus one average per minute for the last 24 hours (in memory only).
 /// The two use different clocks: raw samples use uptime, minutes use a clock that keeps running during sleep.
 struct MetricHistory {
     private static let bucket: Double = 60
 
     private var recent: RingBuffer
+    /// Sampled once a minute, so every range reads the minute averages.
+    private let perMinute: Bool
     private var minutes = RingBuffer(capacity: 1440)
     private var bucketStart = 0.0
     private var sum = 0.0
     private var n = 0.0
 
-    init(capacity: Int = 150) {
+    /// The default holds 5 minutes of samples at the 1s interval.
+    init(capacity: Int = 330, perMinute: Bool = false) {
         recent = RingBuffer(capacity: capacity)
+        self.perMinute = perMinute
     }
+
+    func usesRawSamples(_ range: GraphRange) -> Bool { range.usesRawSamples && !perMinute }
 
     /// Seconds on a monotonic clock that includes time asleep, so "-8h" really means 8 hours ago.
     static func clock() -> Double { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 }
@@ -78,7 +84,7 @@ struct MetricHistory {
 
     /// Points for a popup graph. `now` is the right edge, on the same clock as the points.
     func points(range: GraphRange) -> (points: [(t: Double, v: Double)], now: Double) {
-        if range == .live {
+        if usesRawSamples(range) {
             let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
             return (recent.points(since: now - Double(range.rawValue)), now)
         }
@@ -119,13 +125,13 @@ final class Metrics {
     private(set) var cpuHistory = MetricHistory()
     private(set) var loadHistory = MetricHistory()
     private(set) var ramHistory = MetricHistory()
-    private(set) var swapHistory = MetricHistory(capacity: 32) // sampled every 5s
+    private(set) var swapHistory = MetricHistory(capacity: 64) // sampled every 5s
     private(set) var downHistory = MetricHistory()
     private(set) var upHistory = MetricHistory()
     // sampled every minute, so the raw part is not used
-    private(set) var chargeHistory = MetricHistory(capacity: 2)
-    private(set) var powerHistory = MetricHistory(capacity: 2)
-    private(set) var pluggedHistory = MetricHistory(capacity: 2) // 1 = plugged in, 0 = on battery
+    private(set) var chargeHistory = MetricHistory(capacity: 2, perMinute: true)
+    private(set) var powerHistory = MetricHistory(capacity: 2, perMinute: true)
+    private(set) var pluggedHistory = MetricHistory(capacity: 2, perMinute: true) // 1 = plugged in, 0 = on battery
 
     let battery = Battery()
     /// `MetricHistory.clock()` of the last battery sample.

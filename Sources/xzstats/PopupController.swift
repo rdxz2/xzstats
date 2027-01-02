@@ -73,7 +73,9 @@ private final class GraphView: NSView {
     var series: [Series] = []
     var maxY: Double = 100
     var now: Double = 0
-    var range = GraphRange.live
+    var range = GraphRange.twoMinutes
+    /// The points are single samples, not minute averages.
+    var raw = true
     /// Time spans with a green background (plugged in).
     var shaded: [(from: Double, to: Double)] = []
     var maxLabel = ""
@@ -156,7 +158,7 @@ private final class GraphView: NSView {
             var seg: [NSPoint] = []
             var prevT: Double?
             for p in s.points {
-                if let pt = prevT, p.t - pt > range.maxGap {
+                if let pt = prevT, p.t - pt > GraphRange.maxGap(raw: raw) {
                     if !seg.isEmpty { segments.append(seg); seg = [] }
                 }
                 let nx = min(max((p.t - startT) / window, 0), 1)
@@ -239,7 +241,7 @@ private final class GraphView: NSView {
         let valFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold)
         let timeFont = NSFont.monospacedSystemFont(ofSize: 9, weight: .regular)
         let age = now - snapped.t
-        let time = (range == .live ? secondFormat : minuteFormat).string(from: Date(timeIntervalSinceNow: -age))
+        let time = (raw ? secondFormat : minuteFormat).string(from: Date(timeIntervalSinceNow: -age))
         let tooltip = NSMutableAttributedString(
             string: "\(formatAge(age)) · \(time) · ",
             attributes: [.font: timeFont, .foregroundColor: GraphColor.axisText]
@@ -745,7 +747,6 @@ private final class MetricCardView: NSView {
     private let detailLabel = NSTextField(wrappingLabelWithString: "")
     private let graphView = GraphView()
     private let powerGraph = GraphView() // battery only
-    private let ranges: [GraphRange]
     private let rangeControl: NSSegmentedControl
     private let onRangeChange: () -> Void
     private let sections: [TopSectionView]
@@ -757,8 +758,7 @@ private final class MetricCardView: NSView {
     init(metric: Metric, processMenu: ProcessMenu, onRangeChange: @escaping () -> Void, onSortChange: @escaping () -> Void) {
         self.metric = metric
         self.onRangeChange = onRangeChange
-        ranges = metric == .battery ? [.hour, .day] : GraphRange.allCases
-        rangeControl = NSSegmentedControl(labels: ranges.map(\.title), trackingMode: .selectOne, target: nil, action: #selector(rangeChanged(_:)))
+        rangeControl = NSSegmentedControl(labels: GraphRange.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: #selector(rangeChanged(_:)))
 
         switch metric {
         case .cpu, .load, .ram:
@@ -876,9 +876,9 @@ private final class MetricCardView: NSView {
 
     @objc private func rangeChanged(_ s: NSSegmentedControl) {
         if metric == .battery {
-            Settings.batteryRange = ranges[s.selectedSegment]
+            Settings.batteryRange = GraphRange.allCases[s.selectedSegment]
         } else {
-            Settings.graphRange = ranges[s.selectedSegment]
+            Settings.graphRange = GraphRange.allCases[s.selectedSegment]
         }
         onRangeChange()
     }
@@ -939,11 +939,12 @@ private final class MetricCardView: NSView {
 
         if metric != .disk {
             let range = metric == .battery ? Settings.batteryRange : Settings.graphRange
-            rangeControl.selectedSegment = ranges.firstIndex(of: range)!
+            rangeControl.selectedSegment = GraphRange.allCases.firstIndex(of: range)!
             graphView.range = range
             func points(_ history: MetricHistory) -> [(t: Double, v: Double)] {
                 let (points, right) = history.points(range: range)
                 graphView.now = right
+                graphView.raw = history.usesRawSamples(range)
                 return points
             }
             switch metric {
@@ -1003,13 +1004,14 @@ private final class MetricCardView: NSView {
                 graphView.shaded = plugged.indices.filter { plugged[$0].v > 0 }.map { i in
                     // up to the next point, or one minute at a gap and at the newest point
                     let next = i + 1 < plugged.count ? plugged[i + 1].t : .infinity
-                    return (plugged[i].t, next - plugged[i].t <= range.maxGap ? next : plugged[i].t + 60)
+                    return (plugged[i].t, next - plugged[i].t <= GraphRange.maxGap(raw: false) ? next : plugged[i].t + 60)
                 }
 
                 let power = points(metrics.powerHistory)
                 let cap = Metrics.powerCap(power)
                 powerGraph.range = range
                 powerGraph.now = graphView.now
+                powerGraph.raw = graphView.raw
                 powerGraph.shaded = graphView.shaded
                 powerGraph.series = [.init(points: power, color: GraphColor.power, label: "Power use")]
                 powerGraph.maxY = cap

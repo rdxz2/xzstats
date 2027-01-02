@@ -31,20 +31,26 @@ extension Metric {
     }
 }
 
-/// Time range of the popup graph. `live` = every sample, the longer ones use one average per minute.
+/// Time range of the popup graph. Up to 5m shows every sample, longer ones use one average per minute.
 enum GraphRange: Int, CaseIterable {
-    case live = 120, hour = 3600, day = 86400
+    case twoMinutes = 120, fiveMinutes = 300, halfHour = 1800, hour = 3600, sixHours = 21600, halfDay = 43200, day = 86400
 
     var title: String {
         switch self {
-        case .live: return "2m"
+        case .twoMinutes: return "2m"
+        case .fiveMinutes: return "5m"
+        case .halfHour: return "30m"
         case .hour: return "1h"
+        case .sixHours: return "6h"
+        case .halfDay: return "12h"
         case .day: return "24h"
         }
     }
 
+    var usesRawSamples: Bool { rawValue <= 300 }
+
     /// A longer pause between points (sleep, lock) is drawn as a gap.
-    var maxGap: Double { self == .live ? 30 : 150 }
+    static func maxGap(raw: Bool) -> Double { raw ? 30 : 150 }
 }
 
 enum Settings {
@@ -58,7 +64,7 @@ enum Settings {
             "topInterval": 1800,
             "netBits": false,
             "menuBarGraphs": true,
-            "graphRange": GraphRange.live.rawValue,
+            "graphRange": GraphRange.twoMinutes.rawValue,
             "batteryRange": GraphRange.day.rawValue,
             "topByNow": false,
         ]
@@ -89,11 +95,11 @@ enum Settings {
     }
 
     static var graphRange: GraphRange {
-        get { GraphRange(rawValue: d.integer(forKey: "graphRange")) ?? .live }
+        get { GraphRange(rawValue: d.integer(forKey: "graphRange")) ?? .twoMinutes }
         set { d.set(newValue.rawValue, forKey: "graphRange") }
     }
 
-    /// Separate from `graphRange`: the battery popup has no 2m view.
+    /// Separate from `graphRange`: the battery popup defaults to 24h.
     static var batteryRange: GraphRange {
         get { GraphRange(rawValue: d.integer(forKey: "batteryRange")) ?? .day }
         set { d.set(newValue.rawValue, forKey: "batteryRange") }

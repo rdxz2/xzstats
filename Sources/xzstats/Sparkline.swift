@@ -44,7 +44,7 @@ struct Sparkline {
         case .battery:
             let (points, now) = metrics.powerHistory.points(range: .hour)
             return .init(series: [.init(points: points, color: GraphColor.battery(metrics.battery.reading))], maxY: Metrics.powerCap(points),
-                         now: now, window: Double(GraphRange.hour.rawValue), maxGap: GraphRange.hour.maxGap)
+                         now: now, window: Double(GraphRange.hour.rawValue), maxGap: GraphRange.maxGap(raw: false))
         case .disk:
             return nil
         }
